@@ -151,6 +151,13 @@ def init_db(db_path: Path | None = None) -> Path:
                     updated_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    username   TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_calls_started_at ON calls(started_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_calls_niche ON calls(niche);
                 CREATE INDEX IF NOT EXISTS idx_calls_channel ON calls(channel);
@@ -243,6 +250,75 @@ def update_settings(
             finally:
                 conn.close()
     return get_public_settings(db_path=db_path)
+
+
+# ---------------------------------------------------------------------------
+# Session helpers (auth)
+# ---------------------------------------------------------------------------
+def create_session(
+    token_hash: str,
+    username: str,
+    expires_at: str,
+    *,
+    db_path: Path | None = None,
+) -> None:
+    """Persist a new login session (SHA-256 hash of the token)."""
+    now = utc_now_iso()
+    with _WRITE_LOCK:
+        conn = _connect(db_path)
+        try:
+            conn.execute(
+                "INSERT INTO sessions (token_hash, username, expires_at, created_at) VALUES (?, ?, ?, ?)",
+                (token_hash, username, expires_at, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_session(token_hash: str, *, db_path: Path | None = None) -> dict[str, Any] | None:
+    """Return a live session row if the token hash exists and has not expired."""
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT token_hash, username, expires_at, created_at FROM sessions WHERE token_hash = ?",
+            (token_hash,),
+        ).fetchone()
+        if row is None:
+            return None
+        expires = _parse_iso(str(row["expires_at"]))
+        if expires is None or expires <= _dt.datetime.now(_dt.timezone.utc):
+            with _WRITE_LOCK:
+                conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+                conn.commit()
+            return None
+        return dict(row)
+    finally:
+        conn.close()
+
+
+def delete_session(token_hash: str, *, db_path: Path | None = None) -> None:
+    """Delete a session row (logout / server-side invalidation)."""
+    with _WRITE_LOCK:
+        conn = _connect(db_path)
+        try:
+            conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def purge_expired_sessions(*, db_path: Path | None = None) -> int:
+    """Remove all expired session rows; returns the number purged."""
+    now = utc_now_iso()
+    with _WRITE_LOCK:
+        conn = _connect(db_path)
+        try:
+            cur = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+            conn.commit()
+            return cur.rowcount
+        finally:
+            conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -914,17 +990,21 @@ __all__ = [
     "call_exists",
     "complete_call",
     "create_call",
+    "create_session",
+    "delete_session",
     "get_call",
     "get_dashboard_stats",
     "get_lead",
     "get_public_settings",
     "get_raw_settings",
+    "get_session",
     "get_setting",
     "init_db",
     "link_call_lead",
     "list_all_leads",
     "list_calls",
     "list_leads",
+    "purge_expired_sessions",
     "save_lead",
     "update_lead_status",
     "update_lead_webhook",

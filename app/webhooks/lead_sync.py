@@ -16,12 +16,12 @@ import hmac
 import json
 import time
 import uuid
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from loguru import logger
 
-from app import db
+from app import db, security
 from app.agent.niches import DEFAULT_LANGUAGE, DEFAULT_NICHE_ID, resolve_business_name
 from app.config import get_settings
 
@@ -32,6 +32,55 @@ _RESPONSE_SNIPPET_LIMIT = 500
 
 # Keep strong references to background webhook tasks so they are not GC'd.
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
+
+# In-process dispatcher for the built-in test-receiver (SSRF-safe: it records
+# the payload to the receiver's log + verifies HMAC without making a
+# server-side HTTP call to an arbitrary localhost URL). Registered by
+# ``app.main`` at import time. Signature:
+# (body_bytes, payload, secret, url) -> dict result compatible with
+# ``_post_json_with_retry``'s return shape.
+_inprocess_receiver_handler: Callable[[bytes, dict[str, Any], str, str], dict[str, Any]] | None = None
+
+
+def register_inprocess_receiver_handler(
+    handler: Callable[[bytes, dict[str, Any], str, str], dict[str, Any]],
+) -> None:
+    """Register the in-process built-in test-receiver dispatcher."""
+    global _inprocess_receiver_handler
+    _inprocess_receiver_handler = handler
+
+
+def _build_body_bytes(payload: dict[str, Any]) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _deliver_internal_receiver(
+    payload: dict[str, Any],
+    *,
+    secret: str,
+    url: str,
+) -> dict[str, Any] | None:
+    """Deliver to the built-in internal test receiver in-process, or None.
+
+    Returns a result dict (compatible with ``_post_json_with_retry``) when the
+    URL is the sanctioned internal receiver (internal mode) and a dispatcher
+    is registered; otherwise returns ``None`` so the caller uses normal HTTP.
+    """
+    if not security.is_internal_receiver_url(url):
+        return None
+    handler = _inprocess_receiver_handler
+    if handler is None:
+        # No dispatcher registered (e.g. running standalone scripts) — fail
+        # closed rather than make an unrestricted localhost HTTP call.
+        return {
+            "sent": False,
+            "status_code": None,
+            "response": "internal test receiver unavailable (no in-process dispatcher)",
+            "error": "inprocess_receiver_not_available",
+            "attempts": 1,
+            "latency_ms": 0.0,
+        }
+    return handler(_build_body_bytes(payload), payload, secret, url)
 
 
 def _truncate(value: str | None, limit: int = _RESPONSE_SNIPPET_LIMIT) -> str:
@@ -243,8 +292,14 @@ async def deliver_lead_webhook(
     *,
     timeout: float = DEFAULT_WEBHOOK_TIMEOUT_SEC,
     retries: int = DEFAULT_WEBHOOK_RETRIES,
+    request_origin: str | None = None,
 ) -> dict[str, Any]:
-    """Deliver a persisted lead record to the configured CRM webhook and update DB."""
+    """Deliver a persisted lead record to the configured CRM webhook and update DB.
+
+    ``request_origin`` (e.g. ``https://app.example.com``) lets the SSRF guard
+    recognise the sanctioned internal test receiver when the configured URL
+    points back at this same deployment.
+    """
     lead_id = str(lead.get("id") or "")
     payload = build_lead_webhook_payload(
         lead_id=lead_id,
@@ -285,6 +340,32 @@ async def deliver_lead_webhook(
             "payload": payload,
         }
 
+    # SSRF guard re-validated at delivery time (URL may have been saved earlier
+    # or an attacker may have changed it since; DNS-rebinding-safe).
+    url_ok, url_reason = security.validate_outbound_webhook_url(url, request_origin=request_origin)
+    if not url_ok:
+        if lead_id:
+            try:
+                db.update_lead_webhook(
+                    lead_id,
+                    webhook_status="failed",
+                    webhook_http_code=None,
+                    webhook_response=url_reason,
+                )
+            except Exception:
+                logger.exception("Failed updating lead {} after SSRF block", lead_id)
+        logger.warning("CRM webhook URL blocked by SSRF guard: {} — {}", url, url_reason)
+        return {
+            "sent": False,
+            "webhook_status": "failed",
+            "status_code": None,
+            "response": url_reason,
+            "error": "ssrf_blocked",
+            "attempts": 0,
+            "latency_ms": 0.0,
+            "payload": payload,
+        }
+
     if lead_id:
         try:
             db.update_lead_webhook(
@@ -297,13 +378,17 @@ async def deliver_lead_webhook(
             logger.exception("Failed updating lead webhook_status=pending for {}", lead_id)
 
     try:
-        result = await _post_json_with_retry(
-            url,
-            payload,
-            secret=secret,
-            timeout=timeout,
-            retries=retries,
-        )
+        internal_result = _deliver_internal_receiver(payload, secret=secret, url=url)
+        if internal_result is not None:
+            result = internal_result
+        else:
+            result = await _post_json_with_retry(
+                url,
+                payload,
+                secret=secret,
+                timeout=timeout,
+                retries=retries,
+            )
     except Exception as exc:
         logger.exception("Unexpected webhook error for lead {}", lead_id)
         result = {
@@ -350,10 +435,17 @@ async def deliver_lead_webhook(
     }
 
 
-def schedule_lead_webhook(lead: dict[str, Any]) -> tuple[str, asyncio.Task[dict[str, Any]] | None]:
+def schedule_lead_webhook(
+    lead: dict[str, Any],
+    *,
+    request_origin: str | None = None,
+) -> tuple[str, asyncio.Task[dict[str, Any]] | None]:
     """Kick off async webhook delivery without blocking audio playback or HTTP responses.
 
     Returns ``(initial_webhook_status, task_or_none)``.
+
+    ``request_origin`` is forwarded to the delivery task so the SSRF guard can
+    recognise the sanctioned internal test-receiver URL.
     """
     lead_id = str(lead.get("id") or "")
     url = resolve_webhook_url()
@@ -381,7 +473,7 @@ def schedule_lead_webhook(lead: dict[str, Any]) -> tuple[str, asyncio.Task[dict[
         except Exception:
             logger.exception("Failed marking lead {} as pending", lead_id)
 
-    task = asyncio.create_task(deliver_lead_webhook(lead))
+    task = asyncio.create_task(deliver_lead_webhook(lead, request_origin=request_origin))
     _BACKGROUND_TASKS.add(task)
     task.add_done_callback(_BACKGROUND_TASKS.discard)
     return "pending", task
@@ -391,6 +483,7 @@ async def send_test_webhook(
     *,
     timeout: float = DEFAULT_WEBHOOK_TIMEOUT_SEC,
     retries: int = DEFAULT_WEBHOOK_RETRIES,
+    request_origin: str | None = None,
 ) -> dict[str, Any]:
     """Send a realistic dummy sample lead (``is_test: true``) to the configured URL."""
     url, secret = resolve_webhook_config()
@@ -404,6 +497,19 @@ async def send_test_webhook(
             "response_preview": "",
             "attempts": 0,
             "error": "webhook_url is not configured in settings or .env",
+        }
+
+    url_ok, url_reason = security.validate_outbound_webhook_url(url, request_origin=request_origin)
+    if not url_ok:
+        return {
+            "ok": False,
+            "sent": False,
+            "url": url,
+            "status_code": None,
+            "latency_ms": 0.0,
+            "response_preview": "",
+            "attempts": 0,
+            "error": f"webhook_url blocked by SSRF guard: {url_reason}",
         }
 
     pub = db.get_public_settings()
@@ -426,13 +532,17 @@ async def send_test_webhook(
         is_test=True,
     )
 
-    result = await _post_json_with_retry(
-        url,
-        payload,
-        secret=secret,
-        timeout=timeout,
-        retries=retries,
-    )
+    internal_result = _deliver_internal_receiver(payload, secret=secret, url=url)
+    if internal_result is not None:
+        result = internal_result
+    else:
+        result = await _post_json_with_retry(
+            url,
+            payload,
+            secret=secret,
+            timeout=timeout,
+            retries=retries,
+        )
     return {
         "ok": bool(result["sent"]),
         "sent": bool(result["sent"]),
@@ -506,6 +616,7 @@ __all__ = [
     "deliver_lead_webhook",
     "format_lead",
     "push_lead",
+    "register_inprocess_receiver_handler",
     "resolve_webhook_config",
     "resolve_webhook_url",
     "schedule_lead_webhook",

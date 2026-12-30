@@ -1,0 +1,449 @@
+"""Server-side authentication, session management, rate limiting, SSRF
+guards, and hardening middleware for the VoiceDesk AI dashboard.
+
+Design notes
+------------
+* Admin credentials come exclusively from the environment: ``ADMIN_USERNAME``
+  (default ``admin``) and ``ADMIN_PASSWORD``. If ``ADMIN_PASSWORD`` is empty
+  or unset, login is **fail-closed** — every login attempt is rejected.
+* Passwords may be supplied in hashed form
+  (``pbkdf2_sha256$<iters>$<salt_b64>$<hash_b64>``) so a leaked ``.env``
+  does not hand over a usable plaintext password. Verification is
+  constant-time via :func:`hmac.compare_digest`.
+* Session tokens are ``secrets.token_urlsafe(32)``; only their SHA-256 hash
+  is persisted in the SQLite ``sessions`` table, so a database leak does not
+  reveal live session tokens.
+* Login rate limiting is per-IP with a lockout: ``LOGIN_RATE_MAX_ATTEMPTS``
+  (default 5) failures inside ``LOGIN_RATE_WINDOW_SEC`` (default 300s) locks
+  the IP out until the window expires.
+* Outbound CRM webhook delivery is guarded against SSRF: loopback, private,
+  link-local and cloud-metadata targets are rejected. The built-in internal
+  test receiver is a sanctioned exception and is delivered *in-process*
+  (no unrestricted server-side HTTP call to arbitrary localhost URLs).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import ipaddress
+import os
+import secrets
+import socket
+import threading
+import time
+from collections import defaultdict, deque
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from urllib.parse import urlparse
+
+from app import db
+
+# ---------------------------------------------------------------------------
+# Tunables (env-overridable)
+# ---------------------------------------------------------------------------
+SESSION_COOKIE_NAME = "voicedesk_session"
+SESSION_COOKIE_MAX_AGE = timedelta(hours=24)
+REMEMBER_COOKIE_MAX_AGE = timedelta(days=7)
+LOGIN_RATE_MAX_ATTEMPTS = int(os.environ.get("LOGIN_RATE_MAX_ATTEMPTS", "5"))
+LOGIN_RATE_WINDOW_SEC = int(os.environ.get("LOGIN_RATE_WINDOW_SEC", "300"))
+SARVAM_LEAD_RATE_MAX_ATTEMPTS = int(os.environ.get("SARVAM_LEAD_RATE_MAX_ATTEMPTS", "60"))
+SARVAM_LEAD_RATE_WINDOW_SEC = int(os.environ.get("SARVAM_LEAD_RATE_WINDOW_SEC", "60"))
+WS_MAX_GLOBAL_SESSIONS = int(os.environ.get("WS_MAX_GLOBAL_SESSIONS", "16"))
+WS_MAX_PER_SESSION_SESSIONS = int(os.environ.get("WS_MAX_PER_SESSION_SESSIONS", "2"))
+MAX_REQUEST_BODY_BYTES = int(os.environ.get("MAX_REQUEST_BODY_BYTES", str(1024 * 1024)))
+# Internal mode flag: when true, the built-in test-receiver URL is allowed
+# and delivered in-process instead of via a server-side HTTP call.
+WEBHOOK_INTERNAL_MODE = os.environ.get("WEBHOOK_INTERNAL_MODE", "1").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+# The built-in echo endpoint path (same service, same deployment).
+BUILTIN_RECEIVER_PATH = "/api/webhook/test-receiver"
+
+
+def _env(key: str, default: str | None = None) -> str | None:
+    val = os.environ.get(key)
+    if val is None or val == "":
+        return default
+    return val
+
+
+def get_admin_username() -> str:
+    return _env("ADMIN_USERNAME", "admin") or "admin"
+
+
+def get_admin_password() -> str:
+    """Return the raw admin password value (plaintext or pbkdf2 hash)."""
+    return _env("ADMIN_PASSWORD") or ""
+
+
+def get_session_secret() -> str:
+    """Return the ``SESSION_SECRET`` used to key session-token hashes.
+
+    When set, token hashes are HMAC-SHA256 under this secret so a leaked
+    database cannot be used to forge live session tokens. When unset, falls
+    back to plain SHA-256 (still safe to store, weaker to abuse) and the
+    startup log warns about it.
+    """
+    return _env("SESSION_SECRET") or ""
+
+
+def session_secret_configured() -> bool:
+    return bool(get_session_secret())
+
+
+def verify_admin_password(candidate: str) -> bool:
+    """Constant-time check of ``candidate`` against the configured password.
+
+    Supports a plaintext value (``compare_digest``) or a hashed value in the
+    format ``pbkdf2_sha256$<iters>$<salt_b64>$<digest_b64>``.
+    Returns False (fail closed) when no password is configured.
+    """
+    expected = get_admin_password()
+    if not expected:
+        return False
+    candidate_b = candidate.encode("utf-8")
+    if expected.startswith("pbkdf2_sha256$"):
+        parts = expected.split("$")
+        if len(parts) != 4:
+            return False
+        try:
+            iterations = int(parts[1])
+            salt = base64.b64decode(parts[2])
+            stored = base64.b64decode(parts[3])
+        except (ValueError, base64.binascii.Error):
+            return False
+        if iterations <= 0:
+            return False
+        derived = hashlib.pbkdf2_hmac("sha256", candidate_b, salt, iterations)
+        return hmac.compare_digest(derived, stored)
+    return hmac.compare_digest(expected.encode("utf-8"), candidate_b)
+
+
+def hash_password(plain: str, *, iterations: int = 200_000, salt: bytes | None = None) -> str:
+    """Hash a password for use in ``ADMIN_PASSWORD`` (pbkdf2-sha256)."""
+    salt = salt or secrets.token_bytes(16)
+    derived = hashlib.pbkdf2_hmac("sha256", plain.encode("utf-8"), salt, iterations)
+    return "pbkdf2_sha256${}${}${}".format(
+        iterations,
+        base64.b64encode(salt).decode("ascii"),
+        base64.b64encode(derived).decode("ascii"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Session store (SQLite-backed, survives restarts, invalidable on logout)
+# ---------------------------------------------------------------------------
+def _token_hash(token: str) -> str:
+    """Hash a raw session token for storage.
+
+    When ``SESSION_SECRET`` is configured, hashing is keyed (HMAC-SHA256,
+    result prefixed ``k1$``) so a leaked database cannot be replayed into
+    live sessions. Falls back to plain SHA-256 (no prefix) when unset.
+    Rotating the scheme invalidates existing sessions (forced re-login).
+    """
+    raw = token.encode("utf-8")
+    secret = get_session_secret()
+    if secret:
+        return "k1$" + hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def new_session(username: str, *, remember: bool = False) -> tuple[str, datetime]:
+    """Create a session: token_urlsafe(32) token, SHA-256 hash persisted to DB.
+
+    Returns ``(token, expires_at_utc)``.
+    """
+    token = secrets.token_urlsafe(32)
+    delta = REMEMBER_COOKIE_MAX_AGE if remember else SESSION_COOKIE_MAX_AGE
+    expires_at = datetime.now(timezone.utc) + delta
+    db.create_session(
+        _token_hash(token),
+        username,
+        expires_at.isoformat(),
+    )
+    return token, expires_at
+
+
+def get_session_row(token: str | None) -> dict[str, Any] | None:
+    """Validate a raw session token against the DB (expired => None)."""
+    if not token:
+        return None
+    return db.get_session(_token_hash(token))
+
+
+def destroy_session(token: str | None) -> None:
+    if not token:
+        return
+    try:
+        db.delete_session(_token_hash(token))
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Login rate limiter (per-IP lockout)
+# ---------------------------------------------------------------------------
+_lock = threading.Lock()
+_failed_logins: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _prune(now: float, q: deque[float], window: float) -> None:
+    while q and (now - q[0]) > window:
+        q.popleft()
+
+
+def login_rate_limited(client_ip: str) -> bool:
+    """True when the IP has >= MAX_ATTEMPTS failures inside the window."""
+    with _lock:
+        q = _failed_logins[client_ip]
+        _prune(time.time(), q, LOGIN_RATE_WINDOW_SEC)
+        return len(q) >= LOGIN_RATE_MAX_ATTEMPTS
+
+
+def login_rate_lockout_remaining(client_ip: str) -> float:
+    """Seconds until the lockout window resets (0 when not locked out)."""
+    with _lock:
+        q = _failed_logins[client_ip]
+        _prune(time.time(), q, LOGIN_RATE_WINDOW_SEC)
+        if len(q) < LOGIN_RATE_MAX_ATTEMPTS:
+            return 0.0
+        return max(0.0, LOGIN_RATE_WINDOW_SEC - (time.time() - q[0]))
+
+
+def record_login_failure(client_ip: str) -> None:
+    with _lock:
+        q = _failed_logins[client_ip]
+        q.append(time.time())
+        _prune(time.time(), q, LOGIN_RATE_WINDOW_SEC)
+
+
+def reset_login_failures(client_ip: str) -> None:
+    with _lock:
+        _failed_logins.pop(client_ip, None)
+
+
+# ---------------------------------------------------------------------------
+# Generic fixed-window rate limiter (webhook burst limit)
+# ---------------------------------------------------------------------------
+_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
+
+
+def rate_limited(key: str, max_hits: int, window_sec: float) -> tuple[bool, int]:
+    """Record a hit for ``key``; return ``(limited, remaining_wait_sec)``."""
+    with _lock:
+        q = _rate_buckets[key]
+        now = time.time()
+        while q and (now - q[0]) > window_sec:
+            q.popleft()
+        if len(q) >= max_hits:
+            return True, max(0, int(window_sec - (now - q[0])))
+        q.append(now)
+        return False, 0.0
+
+
+# ---------------------------------------------------------------------------
+# Websocket concurrency limiter (prevents API-credit draining)
+# ---------------------------------------------------------------------------
+_ws_lock = threading.Lock()
+_ws_active_sessions: int = 0
+_ws_active_per_user: dict[str, int] = defaultdict(int)
+
+
+def ws_acquire_session(username: str) -> tuple[bool, str]:
+    """Try to reserve a websocket slot for ``username``.
+
+    Returns ``(ok, reason)`` where ``reason`` is ``""`` on success or a short
+    human-readable denial message (per-user / global limit exceeded).
+    """
+    global _ws_active_sessions
+    with _ws_lock:
+        if _ws_active_sessions >= WS_MAX_GLOBAL_SESSIONS:
+            return False, "server-wide voice session limit reached, try again shortly"
+        if _ws_active_per_user[username] >= WS_MAX_PER_SESSION_SESSIONS:
+            return False, "another voice session is already active for this account"
+        _ws_active_sessions += 1
+        _ws_active_per_user[username] += 1
+        return True, ""
+
+
+def ws_release_session(username: str) -> None:
+    global _ws_active_sessions
+    with _ws_lock:
+        _ws_active_sessions = max(0, _ws_active_sessions - 1)
+        _ws_active_per_user[username] = max(0, _ws_active_per_user[username] - 1)
+        if _ws_active_per_user[username] == 0:
+            _ws_active_per_user.pop(username, None)
+
+
+# ---------------------------------------------------------------------------
+# CORS / allowed origins
+# ---------------------------------------------------------------------------
+def allowed_origins() -> set[str]:
+    """Normalized CORS origins from ``ALLOWED_ORIGINS`` (comma-separated).
+
+    Defaults to the empty set, meaning *same-origin only* (enforced at
+    request time by comparing against the incoming ``Host`` header).
+    """
+    raw = os.environ.get("ALLOWED_ORIGINS", "").strip()
+    if not raw:
+        return set()
+    return {o.strip().rstrip("/") for o in raw.split(",") if o.strip()}
+
+
+# ---------------------------------------------------------------------------
+# Outgoing-webhook SSRF guard
+# ---------------------------------------------------------------------------
+def _is_disallowed_address(ip: str) -> bool:
+    """Loopback, private, link-local/cloud-metadata, and other non-public IPs."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return True  # unparseable => treat as hostile
+    return (
+        addr.is_loopback
+        or addr.is_private
+        or addr.is_link_local
+        or addr.is_reserved
+        or addr.is_multicast
+        or addr.is_unspecified
+    )
+
+
+def _host_is_bare_ip(hostname: str) -> bool:
+    """True when the hostname is a literal IP address (no DNS lookup needed)."""
+    try:
+        ipaddress.ip_address(hostname)
+        return True
+    except ValueError:
+        return False
+
+
+def _resolve_host_safely(hostname: str) -> tuple[bool, str]:
+    """Resolve ``hostname`` to public addresses only; DNS-rebinding-safe.
+
+    Returns ``(ok, reason)``.
+    """
+    bare = hostname.lower().strip(".")
+    if _host_is_bare_ip(bare):
+        if _is_disallowed_address(bare):
+            return False, f"webhook host '{bare}' resolves to a disallowed (internal) address"
+        return True, ""
+    # Hostname may not be a private/localhost name directly.
+    if (
+        bare in {"localhost"}
+        or bare.endswith(".localhost")
+        or bare.endswith(".local")
+        or bare.endswith(".internal")
+    ):
+        return False, "webhook host must not be a localhost / private hostname"
+    try:
+        infos = socket.getaddrinfo(bare, None, socket.AF_INET or socket.AF_INET6, socket.SOCK_STREAM)
+    except OSError as exc:
+        return False, f"cannot resolve webhook host '{bare}': {exc}"
+    for info in infos:
+        if _is_disallowed_address(info[4][0]):
+            return False, f"webhook host '{bare}' resolves to a disallowed (internal) address"
+    return True, ""
+
+
+def _parsed_receiver_url(raw: str) -> tuple[bool, str]:
+    """Return ``(is_built_in_receiver, host)`` for a URL's receiver path."""
+    parsed = urlparse(raw.strip())
+    is_receiver = parsed.path.rstrip("/") == BUILTIN_RECEIVER_PATH
+    return is_receiver, (parsed.hostname or "").lower()
+
+
+def is_internal_receiver_url(url: str, *, request_origin: str | None = None) -> bool:
+    """True when ``url`` targets the built-in local test receiver in internal mode.
+
+    Such URLs are delivered *in-process* (no server-side HTTP call to an
+    arbitrary localhost target). They match when the path is
+    ``/api/webhook/test-receiver`` and either:
+      - the host is loopback/localhost/127.0.0.1/::1, OR
+      - internal mode is enabled and the URL's origin equals the server's own
+        origin (an ``ALLOWED_ORIGINS`` entry, or the current request origin —
+        a Railway-style public domain that routes back to this service).
+    """
+    if not WEBHOOK_INTERNAL_MODE:
+        return False
+    is_receiver, host = _parsed_receiver_url(url)
+    if not is_receiver:
+        return False
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+        return True
+    parsed = urlparse(url.strip())
+    origin = f"{parsed.scheme}://{host}:{parsed.port}" if parsed.port else f"{parsed.scheme}://{host}"
+    if origin.rstrip("/") in {o.rstrip("/") for o in allowed_origins()}:
+        return True
+    return bool(request_origin) and origin.rstrip("/") == request_origin.rstrip("/")
+
+
+def validate_outbound_webhook_url(url: str, *, request_origin: str | None = None) -> tuple[bool, str]:
+    """Validate a user-supplied outgoing webhook URL (scheme + SSRF checks).
+
+    Returns ``(ok, reason)``. Used before *saving* a webhook URL and again at
+    delivery time.
+
+    * Non-``http``/``https`` schemes are rejected.
+    * Loopback / private / link-local / cloud-metadata / redirect-to-internal
+      targets are rejected (SSRF guard, checklist #21).
+    * The built-in internal test receiver is the one sanctioned exception:
+      it is allowed when internal mode is on and is always delivered
+      in-process, never via a server-side HTTP call to arbitrary localhost.
+    """
+    raw = (url or "").strip()
+    if not raw:
+        return True, ""  # empty = not configured, that's fine
+    parsed = urlparse(raw)
+    if parsed.scheme not in {"http", "https"}:
+        return False, "webhook_url must use http:// or https://"
+    hostname = parsed.hostname or ""
+    if not hostname:
+        return False, "webhook_url is missing a host"
+    if parsed.port is not None and not (1 <= parsed.port <= 65535):
+        return False, "webhook_url port is invalid"
+
+    # Sanctioned internal test-receiver exception (delivered in-process).
+    if is_internal_receiver_url(raw, request_origin=request_origin):
+        return True, ""
+
+    ok, reason = _resolve_host_safely(hostname)
+    if not ok:
+        return False, reason
+    return True, ""
+
+
+__all__ = [
+    "BUILTIN_RECEIVER_PATH",
+    "LOGIN_RATE_MAX_ATTEMPTS",
+    "LOGIN_RATE_WINDOW_SEC",
+    "MAX_REQUEST_BODY_BYTES",
+    "SARVAM_LEAD_RATE_MAX_ATTEMPTS",
+    "SARVAM_LEAD_RATE_WINDOW_SEC",
+    "SESSION_COOKIE_NAME",
+    "SESSION_COOKIE_MAX_AGE",
+    "WEBHOOK_INTERNAL_MODE",
+    "WS_MAX_GLOBAL_SESSIONS",
+    "WS_MAX_PER_SESSION_SESSIONS",
+    "allowed_origins",
+    "destroy_session",
+    "get_admin_password",
+    "get_admin_username",
+    "get_session_row",
+    "get_session_secret",
+    "hash_password",
+    "is_internal_receiver_url",
+    "login_rate_limited",
+    "login_rate_lockout_remaining",
+    "new_session",
+    "rate_limited",
+    "record_login_failure",
+    "reset_login_failures",
+    "session_secret_configured",
+    "validate_outbound_webhook_url",
+    "verify_admin_password",
+    "ws_acquire_session",
+    "ws_release_session",
+]

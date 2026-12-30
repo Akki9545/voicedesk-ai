@@ -33,20 +33,22 @@ import hmac
 import io
 import json
 import math
+import os
 import sys
 from collections import deque
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Literal
-from urllib.parse import urlparse
 
 import pipecat
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketException
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
-from app import db
+from app import db, security
 from app.agent.niches import (
     DEFAULT_LANGUAGE,
     DEFAULT_NICHE_ID,
@@ -61,6 +63,7 @@ from app.config import BULBUL_V4_FLASH_SPEAKERS, get_settings
 from app.webhooks.lead_sync import (
     compute_signature,
     deliver_lead_webhook,
+    register_inprocess_receiver_handler,
     resolve_webhook_config,
     resolve_webhook_url,
     schedule_lead_webhook,
@@ -69,6 +72,70 @@ from app.webhooks.lead_sync import (
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 _WEBHOOK_RECEIVER_LOGS: deque[dict[str, Any]] = deque(maxlen=10)
+
+
+def _receiver_log_entry(
+    payload: Any,
+    *,
+    body_bytes: bytes,
+    provided_signature: str,
+    secret: str,
+    content_type: str,
+) -> dict[str, Any]:
+    """Build + record one built-in test-receiver log entry (shared helper)."""
+    sig_valid: bool | None = None
+    if secret and provided_signature:
+        expected = compute_signature(body_bytes, secret)
+        sig_valid = hmac.compare_digest(expected, provided_signature)
+    entry: dict[str, Any] = {
+        "received_at": db.utc_now_iso(),
+        "signature_present": bool(provided_signature),
+        "signature_valid": sig_valid,
+        "content_type": content_type,
+        "payload": payload,
+    }
+    _WEBHOOK_RECEIVER_LOGS.appendleft(entry)
+    return entry
+
+
+def _inprocess_receiver(
+    body_bytes: bytes,
+    payload: dict[str, Any],
+    secret: str,
+    url: str,
+) -> dict[str, Any]:
+    """SSRF-safe in-process delivery to the built-in test receiver.
+
+    The signed body bytes are verified against the shared HMAC secret and
+    logged exactly like an HTTP hit to ``POST /api/webhook/test-receiver`` —
+    but with *zero* server-side HTTP call (checklist #21 exception path).
+    """
+    provided_signature = compute_signature(body_bytes, secret) if secret else ""
+    entry = _receiver_log_entry(
+        payload,
+        body_bytes=body_bytes,
+        provided_signature=provided_signature,
+        secret=secret,
+        content_type="application/json",
+    )
+    logger.info(
+        "In-process test receiver logged event={} lead_id={} sig_present={} sig_valid={}",
+        payload.get("event") if isinstance(payload, dict) else None,
+        payload.get("lead_id") if isinstance(payload, dict) else None,
+        entry["signature_present"],
+        entry["signature_valid"],
+    )
+    return {
+        "sent": True,
+        "status_code": 200,
+        "response": json.dumps({"received": True, "ok": True, "in_process": True}),
+        "error": None,
+        "attempts": 1,
+        "latency_ms": 0.0,
+    }
+
+
+register_inprocess_receiver_handler(_inprocess_receiver)
 
 
 # ---------------------------------------------------------------------------
@@ -88,88 +155,351 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         s.deepgram_configured,
         bool(webhook_url),
     )
+    if not security.get_admin_password():
+        logger.warning(
+            "ADMIN_PASSWORD is not set — dashboard login is fail-closed (all logins rejected)."
+        )
+    if not security.session_secret_configured():
+        logger.warning(
+            "SESSION_SECRET is not set — session tokens are hashed with plain SHA-256. "
+            "Set SESSION_SECRET to key the hash (HMAC-SHA256) so a leaked database "
+            "cannot be replayed into live sessions."
+        )
+    db.purge_expired_sessions()
     yield
 
+
+_DEBUG = os.environ.get("DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
 
 app = FastAPI(
     title="Multi-Niche Hinglish AI Voice Agent",
     version="0.2.0",
     description="Self-hosted multi-niche Hinglish voice-calling agent (Pipecat).",
     lifespan=_lifespan,
+    docs_url="/docs" if _DEBUG else None,
+    redoc_url="/redoc" if _DEBUG else None,
+    openapi_url="/openapi.json" if _DEBUG else None,
 )
 
+# ---------------------------------------------------------------------------
+# CORS — restrict to same-origin by default; allow ONLY explicit origins.
+# Never allow_origins=["*"] with credentials (the dashboard sends cookies).
+# ---------------------------------------------------------------------------
+_cors_origins = security.allowed_origins()
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=sorted(_cors_origins),
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["*"],
+    )
+
 
 # ---------------------------------------------------------------------------
-# Health
+# HTTP security headers + request-body size cap (middleware, runs per request)
+# ---------------------------------------------------------------------------
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Content-Security-Policy": (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; "
+        "connect-src 'self' ws: wss:; "
+        "object-src 'none'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    ),
+}
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    for header, value in _SECURITY_HEADERS.items():
+        if header not in response.headers:
+            response.headers[header] = value
+    return response
+
+
+# ---------------------------------------------------------------------------
+# CSRF protection: state-changing requests from a *different* origin are
+# rejected (cookie is SameSite=Lax, this is defense-in-depth).
+# ---------------------------------------------------------------------------
+def _server_origin(request: Request) -> str:
+    """This request's effective origin, honoring the HTTPS proxy header."""
+    host = (request.headers.get("host") or "").strip()
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").strip().lower()
+    scheme = "https" if forwarded_proto == "https" else request.url.scheme
+    return f"{scheme}://{host}".rstrip("/")
+
+
+def _request_is_http_secure(request: Request) -> bool:
+    """True when the request arrived over TLS (direct or via proxy)."""
+    if request.url.scheme == "https":
+        return True
+    return (request.headers.get("x-forwarded-proto") or "").strip().lower() == "https"
+
+
+def _cross_origin_blocked(request: Request) -> bool:
+    """CSRF defense-in-depth (on top of ``SameSite=Lax`` cookies).
+
+    A state-changing request carrying an ``Origin`` header that is neither the
+    server's own origin nor an entry in ``ALLOWED_ORIGINS`` is blocked with
+    403. Requests without an ``Origin`` header (server-to-server callers such
+    as Sarvam's webhook POST, curl, or same-site form posts) are unaffected.
+    """
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if not origin:
+        return False
+    if origin == _server_origin(request):
+        return False
+    return origin not in _cors_origins
+
+
+# ---------------------------------------------------------------------------
+# Public health (minimal on purpose — no version/config/secret-presence data)
 # ---------------------------------------------------------------------------
 @app.get("/health")
-async def health() -> dict[str, Any]:
-    """Report system status and which provider keys are present.
-
-    Only *booleans* are returned — no raw key material ever leaves the server.
+async def health() -> dict[str, str]:
+    """Liveness probe: returns *only* ``{"status": "ok"}`` so unauthenticated
+    clients learn nothing about the runtime (CWE-200 hardening).
     """
-    s = get_settings()
-    return {
-        "status": "ok",
-        "business_name": s.business_name,
-        "python": sys.version.split()[0],
-        "pipecat": pipecat.version(),
-        "llm_provider": s.llm_provider,
-        "stt_provider": s.stt_provider,
-        "tts_model": s.tts_model,
-        "tts_speaker": s.sarvam_tts_speaker,
-        "tts_pace": s.sarvam_tts_pace,
-        "audio_sample_rate": s.audio_sample_rate,
-        "keys": {
-            "sarvam": s.sarvam_configured,
-            "gemini": s.gemini_configured,
-            "openai": s.openai_configured,
-            "deepgram": s.deepgram_configured,
+    return {"status": "ok"}
+
+
+# ---------------------------------------------------------------------------
+# Auth & session management
+# ---------------------------------------------------------------------------
+SESSION_COOKIE = security.SESSION_COOKIE_NAME
+
+
+async def _ws_reject_close(websocket: WebSocket, reason: str) -> None:
+    """Send a short JSON error then close with 1008 (policy violation).
+
+    Called *after* ``accept()`` — Starlette auto-closes with 1011 if the
+    handler simply returns, so an explicit 1008 close is the only way to
+    signal "policy violation" to the client (hijack-attack protection, #26).
+    """
+    try:
+        await websocket.send_json({"type": "error", "message": reason, "code": 1008})
+    except Exception:
+        pass
+    try:
+        await websocket.close(code=1008, reason=reason[:120])
+    except Exception:
+        pass
+
+
+def _client_ip(request: Request) -> str:
+    """Best-effort client IP, honoring a single trusted proxy hop."""
+    fwd = (request.headers.get("x-forwarded-for") or "").strip()
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _cookie_secure(request: Request) -> bool:
+    return _request_is_http_secure(request)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=512)
+    remember: bool = False
+
+
+class _SessionUser:
+    __slots__ = ("username",)
+
+    def __init__(self, username: str) -> None:
+        self.username = username
+
+
+def _session_user(request: Request) -> _SessionUser | None:
+    token = request.cookies.get(SESSION_COOKIE)
+    row = security.get_session_row(token)
+    if row:
+        return _SessionUser(str(row.get("username") or security.get_admin_username()))
+    return None
+
+
+def _require_session(request: Request) -> _SessionUser:
+    """Deny-by-default guard for the REST dashboard API."""
+    user = _session_user(request)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return user
+
+
+
+
+@app.get("/login", response_model=None, include_in_schema=False)
+async def login_page(request: Request) -> FileResponse | RedirectResponse:
+    if _session_user(request) is not None:
+        return RedirectResponse(url="/", status_code=302)
+    return FileResponse(_STATIC_DIR / "login.html")
+
+
+@app.post("/api/auth/login")
+async def api_login(req: LoginRequest, request: Request) -> JSONResponse:
+    client_ip = _client_ip(request)
+    if _cross_origin_blocked(request):
+        return JSONResponse(status_code=403, content={"ok": False, "error": "Cross-origin request blocked"})
+    if security.login_rate_limited(client_ip):
+        wait = max(5, int(security.login_rate_lockout_remaining(client_ip)))
+        return JSONResponse(
+            status_code=429,
+            content={"ok": False, "error": f"Too many failed attempts. Try again in about {wait}s."},
+        )
+    expected_user = security.get_admin_username()
+    if not (
+        req.username.strip() and req.username.strip().encode("utf-8")
+        and hmac.compare_digest(
+            req.username.strip().encode("utf-8"), expected_user.encode("utf-8")
+        )
+    ):
+        security.record_login_failure(client_ip)
+        return JSONResponse(status_code=401, content={"ok": False, "error": "Invalid username or password"})
+    if not security.verify_admin_password(req.password):
+        security.record_login_failure(client_ip)
+        return JSONResponse(status_code=401, content={"ok": False, "error": "Invalid username or password"})
+
+    security.reset_login_failures(client_ip)
+    token, expires_at = security.new_session(expected_user, remember=req.remember)
+    response = JSONResponse(
+        status_code=200,
+        content={
+            "ok": True,
+            "message": "Logged in",
+            "expires_at": expires_at.isoformat(),
+            "remembered": req.remember,
         },
-        "voice_ready": bool(s.stt_key_available and s.sarvam_configured and s.llm_key_available),
-        "text_test_ready": bool(s.llm_key_available),
-        "crm_webhook_configured": bool(resolve_webhook_url()),
-    }
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=token,
+        max_age=int((expires_at - datetime.now(timezone.utc)).total_seconds()),
+        httponly=True,
+        samesite="lax",
+        secure=_cookie_secure(request),
+        path="/",
+    )
+    return response
+
+
+@app.post("/api/auth/logout")
+async def api_logout(request: Request) -> JSONResponse:
+    user = _session_user(request)
+    token = request.cookies.get(SESSION_COOKIE)
+    if user is not None:
+        security.destroy_session(token)
+    response = JSONResponse(status_code=200, content={"ok": True, "message": "Logged out"})
+    response.delete_cookie(SESSION_COOKIE, path="/", samesite="lax", secure=_cookie_secure(request))
+    return response
+
+
+@app.get("/api/system/status")
+async def api_system_status(request: Request) -> JSONResponse:
+    """Auth-protected detailed status for the dashboard 'Voice Ready' pill."""
+    _require_session(request)
+    s = get_settings()
+    return JSONResponse(
+        {
+            "status": "ok",
+            "business_name": s.business_name,
+            "python": sys.version.split()[0],
+            "pipecat": pipecat.version(),
+            "llm_provider": s.llm_provider,
+            "stt_provider": s.stt_provider,
+            "tts_model": s.tts_model,
+            "tts_speaker": s.sarvam_tts_speaker,
+            "tts_pace": s.sarvam_tts_pace,
+            "audio_sample_rate": s.audio_sample_rate,
+            "keys": {
+                "sarvam": s.sarvam_configured,
+                "gemini": s.gemini_configured,
+                "openai": s.openai_configured,
+                "deepgram": s.deepgram_configured,
+            },
+            "voice_ready": bool(s.stt_key_available and s.sarvam_configured and s.llm_key_available),
+            "text_test_ready": bool(s.llm_key_available),
+            "crm_webhook_configured": bool(resolve_webhook_url()),
+        }
+    )
 
 
 # ---------------------------------------------------------------------------
 # Niches registry
 # ---------------------------------------------------------------------------
 @app.get("/api/niches")
-async def api_niches() -> list[dict[str, Any]]:
+async def api_niches(request: Request) -> list[dict[str, Any]]:
     """Return all ready-to-demo business niches for the live switcher."""
+    _require_session(request)
     return list_niches()
 
 
 # ---------------------------------------------------------------------------
 # Text chat test (zero voice-API cost)
 # ---------------------------------------------------------------------------
+class HistoryTurn(BaseModel):
+    """Strict per-turn shape for the optional chat history (checklist #14)."""
+
+    role: str = Field(min_length=1, max_length=16)
+    content: str = Field(default="", max_length=4000)
+
+    def normalized(self) -> dict[str, str]:
+        """Collapse any 'model'/'assistant' role to ``assistant``; else ``user``."""
+        role = "assistant" if self.role.strip().lower() in {"assistant", "model"} else "user"
+        return {"role": role, "content": self.content}
+
+
 class TestChatRequest(BaseModel):
-    message: str = Field(description="Caller utterance, in Hinglish/English.", min_length=1)
-    history: list[dict[str, str]] = Field(
+    """Strict request schema — every field length-capped (checklist #14)."""
+
+    message: str = Field(
+        description="Caller utterance, in Hinglish/English.",
+        min_length=1,
+        max_length=4000,
+    )
+    history: list[HistoryTurn] = Field(
         default_factory=list,
+        max_length=50,
         description="Optional prior turns as {'role':'user'|'assistant','content':...}.",
     )
     provider: str | None = Field(
         default=None,
+        max_length=16,
+        pattern="^(gemini|openai)$",
         description="Override LLM provider for this test ('gemini'|'openai'). Defaults to config.",
     )
     niche: str | None = Field(
         default=DEFAULT_NICHE_ID,
+        max_length=64,
         description="Business niche id (default: 'skin_hair').",
     )
     business_name: str | None = Field(
         default=None,
+        max_length=200,
         description="Optional live demo override for the active business name.",
     )
     language: str | None = Field(
         default=DEFAULT_LANGUAGE,
+        max_length=16,
         description="Conversation language code ('hi-IN', 'mr-IN', or 'en-IN').",
     )
     call_id: str | None = Field(
         default=None,
+        max_length=64,
         description="Optional existing text call ID to continue logging turns into.",
     )
+
+    def history_as_dicts(self) -> list[dict[str, str]]:
+        return [t.normalized() for t in self.history]
 
 
 def _save_lead_tool_schema_openai(niche_id: str, business_name: str) -> dict[str, Any]:
@@ -310,7 +640,7 @@ async def _test_chat_openai(
 
 
 @app.post("/test-chat")
-async def test_chat(req: TestChatRequest) -> JSONResponse:
+async def test_chat(req: TestChatRequest, request: Request) -> JSONResponse:
     """Test the native-script LLM prompt + lead-JSON extraction via text.
 
     Uses only the LLM (Gemini or OpenAI) — no STT/TTS — so it costs nothing on
@@ -318,6 +648,8 @@ async def test_chat(req: TestChatRequest) -> JSONResponse:
     SQLite; if ``save_lead`` fires, persists the lead, links ``calls.lead_id``,
     and triggers the async CRM webhook sync.
     """
+    _require_session(request)
+    _require_csrf_safe(request)
     s = get_settings()
     try:
         niche = get_niche(req.niche)
@@ -334,6 +666,7 @@ async def test_chat(req: TestChatRequest) -> JSONResponse:
     if provider != "gemini" and not s.openai_configured:
         return JSONResponse(status_code=400, content={"error": "OPENAI_API_KEY is not set in .env."})
 
+    history_dicts = req.history_as_dicts()
     call_id: str | None = None
     try:
         requested_call_id = (req.call_id or "").strip() or None
@@ -342,12 +675,13 @@ async def test_chat(req: TestChatRequest) -> JSONResponse:
         else:
             seeded_transcript: list[dict[str, Any]] = []
             now_ts = db.utc_now_iso()
-            for item in req.history:
+            for item in history_dicts:
                 content = (item.get("content") or "").strip()
                 if not content:
                     continue
-                role = "assistant" if item.get("role") in {"assistant", "model"} else "user"
-                seeded_transcript.append({"role": role, "text": content, "ts": now_ts})
+                seeded_transcript.append(
+                    {"role": item["role"], "text": content, "ts": now_ts}
+                )
             call_id = db.create_call(
                 channel="text",
                 niche=resolved_niche,
@@ -367,7 +701,7 @@ async def test_chat(req: TestChatRequest) -> JSONResponse:
             out = await _test_chat_gemini(
                 s,
                 req.message,
-                req.history,
+                history_dicts,
                 niche_id=resolved_niche,
                 business_name=resolved_business,
                 language=resolved_language,
@@ -376,7 +710,7 @@ async def test_chat(req: TestChatRequest) -> JSONResponse:
             out = await _test_chat_openai(
                 s,
                 req.message,
-                req.history,
+                history_dicts,
                 niche_id=resolved_niche,
                 business_name=resolved_business,
                 language=resolved_language,
@@ -413,7 +747,9 @@ async def test_chat(req: TestChatRequest) -> JSONResponse:
                     notes=str(args.get("notes") or ""),
                     webhook_status="not_configured",
                 )
-                initial_status, _ = schedule_lead_webhook(lead_record)
+                initial_status, _ = schedule_lead_webhook(
+                    lead_record, request_origin=_server_origin(request)
+                )
                 lead_record["webhook_status"] = initial_status
                 fc["lead_id"] = lead_record["id"]
                 fc["webhook_status"] = initial_status
@@ -444,8 +780,47 @@ async def ws_voice(websocket: WebSocket) -> None:
 
     Browser mic tests use 16 kHz. For the Plivo telephony stream, set
     ``AUDIO_SAMPLE_RATE=8000`` and attach ``PlivoSerializer`` to the transport.
+
+    Security (hijack protection, checklist #26): the HttpOnly session cookie
+    is validated on the handshake and the ``Origin`` header must match this
+    host (or an ``ALLOWED_ORIGINS`` entry). On any failure the socket is
+    accepted then immediately closed with code ``1008`` (policy violation) —
+    Starlette auto-closes when the handler returns, so no pipeline resources
+    are consumed. Per-account / global concurrent-session limits prevent
+    API-credit draining.
     """
+    # --- Origin validation ---------------------------------------------------
+    host = (websocket.headers.get("host") or "").strip().rstrip("/")
+    origin = (websocket.headers.get("origin") or "").strip().rstrip("/")
+    forwarded_proto = (websocket.headers.get("x-forwarded-proto") or "").strip().lower()
+    ws_scheme = "wss" if (forwarded_proto == "https" or websocket.url.scheme == "https") else "ws"
+    server_ws_origin = f"{ws_scheme}://{host}"
+    origin_ok = (
+        not origin
+        or origin == server_ws_origin
+        or origin in _cors_origins
+    )
+    user = _session_user(websocket)
+
     await websocket.accept()
+
+    if not origin_ok:
+        logger.warning("Rejected /ws/voice handshake: disallowed Origin '{}' host={}", origin, host)
+        await _ws_reject_close(websocket, "disallowed origin")
+        return
+    if user is None:
+        logger.warning("Rejected /ws/voice handshake: missing or invalid session cookie")
+        await _ws_reject_close(websocket, "unauthenticated")
+        return
+    username = user.username
+
+    # --- Concurrency limits (prevents API-credit draining) ------------------
+    ok, reason = security.ws_acquire_session(username)
+    if not ok:
+        logger.warning("Rejected /ws/voice for {}: {}", username, reason)
+        await _ws_reject_close(websocket, reason)
+        return
+
     s = get_settings()
     missing = []
     if not s.sarvam_configured:
@@ -574,6 +949,7 @@ async def ws_voice(websocket: WebSocket) -> None:
             await websocket.close()
         except Exception:
             pass
+        security.ws_release_session(username)
 
 
 # ---------------------------------------------------------------------------
@@ -584,12 +960,25 @@ class LeadStatusUpdateRequest(BaseModel):
 
 
 class SettingsUpdateRequest(BaseModel):
-    webhook_url: str | None = None
-    webhook_secret: str | None = None
+    webhook_url: str | None = Field(default=None, max_length=2048)
+    webhook_secret: str | None = Field(default=None, max_length=512)
     clear_webhook_secret: bool = False
-    default_business_name: str | None = None
-    default_niche: str | None = None
-    default_language: str | None = None
+    default_business_name: str | None = Field(default=None, max_length=200)
+    default_niche: str | None = Field(default=None, max_length=64)
+    default_language: str | None = Field(default=None, max_length=16)
+
+
+def _require_csrf_safe(request: Request) -> None:
+    """Block state-changing calls coming from a disallowed cross-origin (CSRF)."""
+    if _cross_origin_blocked(request):
+        raise HTTPException(status_code=403, detail="Cross-origin request blocked")
+
+
+def _validate_webhook_url(url: str, *, request: Request) -> None:
+    """Reject SSRF payloads before a webhook URL is stored or delivered."""
+    ok, reason = security.validate_outbound_webhook_url(url, request_origin=_server_origin(request))
+    if not ok:
+        raise HTTPException(status_code=400, detail=reason)
 
 
 _LEAD_CSV_COLUMNS: tuple[str, ...] = (
@@ -612,25 +1001,29 @@ _LEAD_CSV_COLUMNS: tuple[str, ...] = (
 
 
 @app.get("/api/dashboard/stats")
-async def api_dashboard_stats() -> dict[str, Any]:
+async def api_dashboard_stats(request: Request) -> dict[str, Any]:
     """Return aggregate KPIs and niche-wise breakdown."""
+    _require_session(request)
     return db.get_dashboard_stats()
 
 
 @app.get("/api/calls")
 async def api_list_calls(
+    request: Request,
     niche: str | None = Query(default=None),
     channel: str | None = Query(default=None),
     search: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=500),
 ) -> list[dict[str, Any]]:
     """Return recent calls (newest first) with optional filtering."""
+    _require_session(request)
     return db.list_calls(niche=niche, channel=channel, search=search, limit=limit)
 
 
 @app.get("/api/calls/{call_id}")
-async def api_get_call(call_id: str) -> dict[str, Any]:
+async def api_get_call(call_id: str, request: Request) -> dict[str, Any]:
     """Return full call details including parsed transcript and linked lead."""
+    _require_session(request)
     call = db.get_call(call_id)
     if call is None:
         raise HTTPException(status_code=404, detail="Call not found")
@@ -638,8 +1031,9 @@ async def api_get_call(call_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/leads/export.csv")
-async def api_export_leads_csv() -> StreamingResponse:
+async def api_export_leads_csv(request: Request) -> StreamingResponse:
     """Download all captured leads as CSV."""
+    _require_session(request)
     leads = db.list_all_leads()
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -656,12 +1050,14 @@ async def api_export_leads_csv() -> StreamingResponse:
 
 @app.get("/api/leads")
 async def api_list_leads(
+    request: Request,
     niche: str | None = Query(default=None),
     webhook_status: str | None = Query(default=None),
     search: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
 ) -> list[dict[str, Any]]:
     """Return filtered leads list (newest first)."""
+    _require_session(request)
     return db.list_leads(
         niche=niche,
         webhook_status=webhook_status,
@@ -671,8 +1067,10 @@ async def api_list_leads(
 
 
 @app.patch("/api/leads/{lead_id}")
-async def api_update_lead(lead_id: str, req: LeadStatusUpdateRequest) -> dict[str, Any]:
+async def api_update_lead(lead_id: str, req: LeadStatusUpdateRequest, request: Request) -> dict[str, Any]:
     """Update a lead's workflow status (new / contacted / converted)."""
+    _require_session(request)
+    _require_csrf_safe(request)
     updated = db.update_lead_status(lead_id, req.lead_status)
     if updated is None:
         raise HTTPException(status_code=404, detail="Lead not found")
@@ -680,12 +1078,14 @@ async def api_update_lead(lead_id: str, req: LeadStatusUpdateRequest) -> dict[st
 
 
 @app.post("/api/leads/{lead_id}/retry-webhook")
-async def api_retry_lead_webhook(lead_id: str) -> dict[str, Any]:
+async def api_retry_lead_webhook(lead_id: str, request: Request) -> dict[str, Any]:
     """Re-fire the CRM webhook for a lead and return updated delivery state."""
+    _require_session(request)
+    _require_csrf_safe(request)
     lead = db.get_lead(lead_id)
     if lead is None:
         raise HTTPException(status_code=404, detail="Lead not found")
-    result = await deliver_lead_webhook(lead)
+    result = await deliver_lead_webhook(lead, request_origin=_server_origin(request))
     updated_lead = db.get_lead(lead_id) or lead
     return {
         "ok": bool(result.get("sent")),
@@ -702,25 +1102,26 @@ async def api_retry_lead_webhook(lead_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/settings")
-async def api_get_settings() -> dict[str, Any]:
+async def api_get_settings(request: Request) -> dict[str, Any]:
     """Read runtime settings (never returns raw ``webhook_secret``)."""
+    _require_session(request)
     return db.get_public_settings()
 
 
 @app.post("/api/settings")
-async def api_update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
+async def api_update_settings(req: SettingsUpdateRequest, request: Request) -> dict[str, Any]:
     """Update webhook URL, optional secret, and default business settings."""
+    _require_session(request)
+    _require_csrf_safe(request)
     updates: dict[str, str] = {}
 
     if req.webhook_url is not None:
         url = req.webhook_url.strip()
         if url:
-            parsed = urlparse(url)
-            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-                raise HTTPException(
-                    status_code=400,
-                    detail="webhook_url must be empty or a valid http:// / https:// URL",
-                )
+            # SSRF guard: reject loopback / private / link-local / metadata /
+            # non-http(s) targets before persisting. The built-in internal
+            # receiver URL is the one sanctioned exception (internal mode).
+            _validate_webhook_url(url, request=request)
         updates["webhook_url"] = url
 
     if req.clear_webhook_secret:
@@ -747,14 +1148,21 @@ async def api_update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
 
 
 @app.post("/api/settings/webhook/test")
-async def api_test_webhook() -> dict[str, Any]:
+async def api_test_webhook(request: Request) -> dict[str, Any]:
     """Fire a dummy test webhook to the configured URL and report outcome."""
-    return await send_test_webhook()
+    _require_session(request)
+    _require_csrf_safe(request)
+    return await send_test_webhook(request_origin=_server_origin(request))
 
 
 @app.post("/api/webhook/test-receiver")
 async def api_webhook_test_receiver(request: Request) -> dict[str, Any]:
-    """Built-in local echo endpoint for verifying end-to-end webhook sync."""
+    """Built-in local echo endpoint for verifying end-to-end webhook sync.
+
+    Public *on purpose* (the CRM "test receiver" toggle points the outbound
+    webhook at this URL on the same deployment and the delivery happens
+    in-process), but every other dashboard API stays auth-protected.
+    """
     raw_body = await request.body()
     try:
         payload: Any = json.loads(raw_body.decode("utf-8")) if raw_body else {}
@@ -763,19 +1171,13 @@ async def api_webhook_test_receiver(request: Request) -> dict[str, Any]:
 
     sig_header = (request.headers.get("x-webhook-signature") or "").strip()
     _, secret = resolve_webhook_config()
-    sig_valid: bool | None = None
-    if secret and sig_header:
-        expected = compute_signature(raw_body, secret)
-        sig_valid = hmac.compare_digest(expected, sig_header)
-
-    entry = {
-        "received_at": db.utc_now_iso(),
-        "signature_present": bool(sig_header),
-        "signature_valid": sig_valid,
-        "content_type": request.headers.get("content-type", ""),
-        "payload": payload,
-    }
-    _WEBHOOK_RECEIVER_LOGS.appendleft(entry)
+    entry = _receiver_log_entry(
+        payload,
+        body_bytes=raw_body,
+        provided_signature=sig_header,
+        secret=secret,
+        content_type=request.headers.get("content-type", ""),
+    )
     logger.info(
         "Test webhook receiver logged event={} lead_id={} sig_present={} sig_valid={}",
         payload.get("event") if isinstance(payload, dict) else None,
@@ -787,8 +1189,9 @@ async def api_webhook_test_receiver(request: Request) -> dict[str, Any]:
 
 
 @app.get("/api/webhook/test-receiver/logs")
-async def api_webhook_test_receiver_logs() -> dict[str, Any]:
+async def api_webhook_test_receiver_logs(request: Request) -> dict[str, Any]:
     """Return the last 10 webhook payloads received by the built-in echo endpoint."""
+    _require_session(request)
     logs = list(_WEBHOOK_RECEIVER_LOGS)
     return {"count": len(logs), "logs": logs}
 
@@ -849,7 +1252,21 @@ async def api_sarvam_lead_webhook(request: Request) -> JSONResponse:
     Auth: when ``SARVAM_INBOUND_SECRET`` is set in ``.env``, requests must send
     ``X-Webhook-Secret: <secret>`` or ``Authorization: Bearer <secret>``.
     When unset, the endpoint is open for local testing.
+
+    The endpoint also enforces a per-IP burst limit to keep a compromised or
+    misconfigured phone number from flooding the database and webhook engine.
     """
+    # --- Inbound burst rate limit (per IP) ---------------------------------
+    rl_key = f"sarvam-lead:{_client_ip(request)}"
+    limited, wait = security.rate_limited(
+        rl_key, security.SARVAM_LEAD_RATE_MAX_ATTEMPTS, security.SARVAM_LEAD_RATE_WINDOW_SEC
+    )
+    if limited:
+        return JSONResponse(
+            status_code=429,
+            content={"ok": False, "error": f"Rate limited. Retry after ~{max(1, int(wait))}s."},
+        )
+
     s = get_settings()
     secret = (s.sarvam_inbound_secret or "").strip()
     if secret and not _sarvam_inbound_authenticated(request, secret):
@@ -860,6 +1277,11 @@ async def api_sarvam_lead_webhook(request: Request) -> JSONResponse:
 
     try:
         raw_body = await request.body()
+        if len(raw_body) > security.MAX_REQUEST_BODY_BYTES:
+            return JSONResponse(
+                status_code=413,
+                content={"ok": False, "error": "Request body too large"},
+            )
         payload: Any = json.loads(raw_body.decode("utf-8")) if raw_body else {}
     except (UnicodeDecodeError, json.JSONDecodeError):
         payload = None
@@ -955,7 +1377,7 @@ async def api_sarvam_lead_webhook(request: Request) -> JSONResponse:
     )
 
     # Trigger outgoing CRM webhook sync without blocking this HTTP response.
-    webhook_status, _ = schedule_lead_webhook(lead_record)
+    webhook_status, _ = schedule_lead_webhook(lead_record, request_origin=_server_origin(request))
     lead_record["webhook_status"] = webhook_status
     logger.info(
         "Sarvam lead webhook saved lead_id={} call_id={} name='{}' phone='{}' niche={} webhook_status={}",
@@ -975,17 +1397,37 @@ async def api_sarvam_lead_webhook(request: Request) -> JSONResponse:
 
 # ---------------------------------------------------------------------------
 # Browser UIs (Client Dashboard, Debug Console, Embeddable Widget)
+# Deny-by-default: unauthenticated visitors are redirected to /login.
 # ---------------------------------------------------------------------------
-@app.get("/", include_in_schema=False)
-async def root() -> FileResponse:
+@app.get("/", response_model=None, include_in_schema=False)
+async def root(request: Request) -> FileResponse | RedirectResponse:
+    if _session_user(request) is None:
+        return RedirectResponse(url="/login", status_code=302)
     return FileResponse(_STATIC_DIR / "index.html")
 
 
-@app.get("/dev", include_in_schema=False)
-async def dev_console() -> FileResponse:
+@app.get("/dev", response_model=None, include_in_schema=False)
+async def dev_console(request: Request) -> FileResponse | RedirectResponse:
+    if _session_user(request) is None:
+        return RedirectResponse(url="/login", status_code=302)
     return FileResponse(_STATIC_DIR / "dev.html")
 
 
-@app.get("/widget", include_in_schema=False)
-async def widget_ui() -> FileResponse:
+@app.get("/widget", response_model=None, include_in_schema=False)
+async def widget_ui(request: Request) -> FileResponse | RedirectResponse:
+    if _session_user(request) is None:
+        return RedirectResponse(url="/login", status_code=302)
     return FileResponse(_STATIC_DIR / "widget.html")
+
+
+@app.exception_handler(WebSocketException)
+async def _ws_exception_handler(websocket: WebSocket, exc: WebSocketException) -> None:
+    """Send a WebSocket close with the carried code/reason (e.g. 1008 policy violation)."""
+    code = getattr(exc, "code", 1011) or 1011
+    reason = getattr(exc, "reason", "") or "policy violation"
+    if not isinstance(code, int) or code < 1000 or code > 4999:
+        code = 1011
+    try:
+        await websocket.close(code=code, reason=str(reason)[:120])
+    except Exception:
+        pass

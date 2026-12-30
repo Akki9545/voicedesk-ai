@@ -39,7 +39,7 @@ class Settings(BaseModel):
     """
 
     # -- Business -----------------------------------------------------------
-    business_name: str = Field(default="Smile Care Dental Clinic")
+    business_name: str = Field(default="VoiceDesk AI")
     # CRM / lead destination (Next.js clinic site, Firebase, CRM, or WhatsApp)
     crm_webhook_url: str | None = Field(default=None)
     crm_webhook_secret: str | None = Field(default=None)
@@ -158,7 +158,7 @@ def get_settings() -> Settings:
         or "ritu_hi_customer_warm"
     )
     return Settings(
-        business_name=_env("BUSINESS_NAME", "Smile Care Dental Clinic") or "Smile Care Dental Clinic",
+        business_name=_env("BUSINESS_NAME", "VoiceDesk AI") or "VoiceDesk AI",
         crm_webhook_url=_env("CRM_WEBHOOK_URL"),
         crm_webhook_secret=_env("CRM_WEBHOOK_SECRET"),
         sarvam_inbound_secret=_env("SARVAM_INBOUND_SECRET"),

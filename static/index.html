@@ -1780,6 +1780,12 @@
             <span>Dev Console →</span>
           </span>
         </a>
+        <button type="button" class="footer-action" id="logoutBtn" title="Sign out of this workspace">
+          <span class="footer-action-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            <span>Sign out</span>
+          </span>
+        </button>
       </div>
     </aside>
 
@@ -2062,7 +2068,7 @@
                   </div>
                   <div class="field">
                     <label for="demoBusiness">Business Name</label>
-                    <input type="text" class="input" id="demoBusiness" placeholder="e.g. Smile Care Dental Clinic" />
+                    <input type="text" class="input" id="demoBusiness" placeholder="e.g. VoiceDesk AI" />
                   </div>
                   <div class="field">
                     <label for="demoLanguage">Language</label>
@@ -2270,7 +2276,7 @@
                     </div>
                     <div class="field">
                       <label for="embedBusiness">Business Name</label>
-                      <input type="text" class="input" style="height:34px;font-size:12.5px;" id="embedBusiness" placeholder="Smile Care Dental Clinic" />
+                      <input type="text" class="input" style="height:34px;font-size:12.5px;" id="embedBusiness" placeholder="VoiceDesk AI" />
                     </div>
                     <div class="field">
                       <label for="embedSpeaker">Voice</label>
@@ -2498,6 +2504,12 @@
         let data = null;
         try { data = await resp.json(); } catch (_) {}
         if (!resp.ok) {
+          // Deny-by-default auth: a 401 means the session expired or was
+          // logged out on another tab — bounce to the login page.
+          if (resp.status === 401) {
+            window.location.replace('/login');
+            throw new Error('Not authenticated');
+          }
           const msg = (data && (data.detail || data.error || data.message)) || `Request failed (${resp.status})`;
           throw new Error(msg);
         }
@@ -2578,6 +2590,15 @@
       $('themeToggleDesktop').addEventListener('click', toggleTheme);
       $('themeToggleMobile').addEventListener('click', toggleTheme);
 
+      // ---------- Logout (server-side session destroyed, then /login) ----------
+      async function handleLogout() {
+        try {
+          await fetch('/api/auth/logout', { method: 'POST' });
+        } catch (_) { /* best-effort — always redirect */ }
+        window.location.replace('/login');
+      }
+      $('logoutBtn').addEventListener('click', handleLogout);
+
       // ---------- Navigation ----------
       function switchView(view) {
         if (!VIEW_META[view]) view = 'overview';
@@ -2629,7 +2650,7 @@
       async function loadHealth() {
         const pill = $('voiceStatusPill');
         try {
-          const h = await apiJson('/health');
+          const h = await apiJson('/api/system/status');
           state.health = h;
           if (h.audio_sample_rate) state.sampleRate = Number(h.audio_sample_rate) || 16000;
           pill.className = `status-pill ${h.voice_ready ? 'ready' : 'warn'}`;
@@ -3811,7 +3832,7 @@
 
       function buildSamplePayload() {
         const niche = $('embedNiche').value || state.settings?.default_niche || 'dental';
-        const biz = $('embedBusiness').value.trim() || state.nichesById[niche]?.default_business_name || state.settings?.default_business_name || 'Smile Care Dental Clinic';
+        const biz = $('embedBusiness').value.trim() || state.nichesById[niche]?.default_business_name || state.settings?.default_business_name || 'VoiceDesk AI';
         const lang = $('embedLang').value || state.settings?.default_language || 'hi-IN';
         return {
           event: 'lead.created',
@@ -3838,7 +3859,7 @@
         const params = new URLSearchParams();
         const niche = $('embedNiche').value || 'dental';
         const lang = $('embedLang').value || 'hi-IN';
-        const business = $('embedBusiness').value.trim() || state.nichesById[niche]?.default_business_name || 'Smile Care';
+        const business = $('embedBusiness').value.trim() || state.nichesById[niche]?.default_business_name || 'VoiceDesk AI';
         const speaker = $('embedSpeaker').value || 'ritu';
         params.set('niche', niche);
         params.set('lang', lang);

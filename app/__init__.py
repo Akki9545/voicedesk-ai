@@ -1,4 +1,4 @@
-"""Hinglish AI Voice Calling Agent — Smile Care Dental Clinic.
+"""Hinglish AI Voice Calling Agent — VoiceDesk AI.
 
 Self-hosted, low-latency voice agent built on Pipecat.
 """

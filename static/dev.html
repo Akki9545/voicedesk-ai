@@ -152,9 +152,24 @@
 
 <script>
   const $ = id => document.getElementById(id);
-  let SR = 16000;              // synced from /health audio_sample_rate
+  let SR = 16000;              // synced from /api/system/status audio_sample_rate
   let chatHistory = [];
   let nichesById = {};
+
+  // Escape untrusted strings before any innerHTML injection (XSS hardening).
+  function escapeHtml(v){
+    return String(v ?? '')
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  }
+
+  // Deny-by-default auth: if a dashboard API returns 401, the session expired —
+  // bounce to /login so subsequent calls have a cookie.
+  async function apiFetch(url, options){
+    const r = await fetch(url, options);
+    if(r.status === 401){ window.location.replace('/login'); throw new Error('Not authenticated'); }
+    return r;
+  }
 
   function getActiveNiche(){
     const id = $('nicheSelect').value || 'skin_hair';
@@ -186,7 +201,7 @@
 
   async function loadNiches(){
     try {
-      const r = await fetch('/api/niches');
+      const r = await apiFetch('/api/niches');
       if(!r.ok) throw new Error(`HTTP ${r.status}`);
       const list = await r.json();
       nichesById = {};
@@ -268,14 +283,16 @@
     const activeBiz = getActiveBusinessName() || h.business_name;
     const activeLabel = getActiveNiche().label;
     $('health').innerHTML =
-      `${dot(h.status==='ok')}<span id="healthBiz"></span> · LLM:${h.llm_provider} STT:${h.stt_provider} ` +
+      `${dot(h.status==='ok')}<span id="healthBiz"></span> · LLM:${escapeHtml(h.llm_provider)} STT:${escapeHtml(h.stt_provider)} ` +
       `<span class="badge ${h.voice_ready?'on':'off'}">voice ${h.voice_ready?'ready':'keys missing'}</span>`;
     $('healthBiz').textContent = `${activeBiz} (${activeLabel})`;
   }
 
   async function loadHealth(){
     try {
-      const r = await fetch('/health'); const h = await r.json();
+      const r = await apiFetch('/api/system/status');
+      if(!r.ok) throw new Error(`HTTP ${r.status}`);
+      const h = await r.json();
       lastHealth = h;
       if(h.audio_sample_rate) SR = Number(h.audio_sample_rate) || 16000;
       renderHealthSummary();

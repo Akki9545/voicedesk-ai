@@ -82,7 +82,7 @@ NICHES: dict[str, dict[str, Any]] = {
     "dental": {
         "id": "dental",
         "label": "Dental Clinic",
-        "default_business_name": "Smile Care Dental Clinic",
+        "default_business_name": "VoiceDesk Dental Clinic",
         "city": "Bengaluru",
         "timings": "Mon–Sat, 10:00 AM – 8:00 PM (Sunday 10:00 AM – 2:00 PM)",
         "greeting": (

@@ -486,7 +486,7 @@
       <div class="w-brand">
         <div class="w-avatar" id="wAvatar" aria-hidden="true">SC</div>
         <div class="w-title-wrap">
-          <h1 class="w-title" id="wTitle">Smile Care Dental Clinic</h1>
+          <h1 class="w-title" id="wTitle">VoiceDesk AI</h1>
           <p class="w-subtitle">
             <span class="online-dot" aria-hidden="true"></span>
             <span id="wSubtitle">Instant AI Receptionist</span>
@@ -579,7 +579,7 @@
 
       const NICHE_DEFAULTS = {
         skin_hair: { business: 'Aura Skin & Hair Clinic', sub: 'Skin & Hair AI Desk' },
-        dental: { business: 'Smile Care Dental Clinic', sub: 'Dental AI Receptionist' },
+        dental: { business: 'VoiceDesk Dental Clinic', sub: 'Dental AI Receptionist' },
         real_estate: { business: 'Prime Vista Properties', sub: 'Property Advisor Desk' },
         solar_interior: { business: 'SunCraft Solar Solutions', sub: 'Solar & Interior Desk' },
         loan_finance: { business: 'FastTrack Finance Advisory', sub: 'Loan Advisory Desk' },
@@ -630,27 +630,31 @@
 
       // ---------- Runtime Config Sync ----------
       let SR = 16000;
-      async function syncMetadata() {
+      // The dashboard APIs are deny-by-default (401 without a session). An
+      // embedded widget on a third-party origin cannot carry the cookie, so it
+      // degrades gracefully to static defaults rather than erroring.
+      async function safeJson(url) {
         try {
-          const r = await fetch('/health');
-          if (r.ok) {
-            const h = await r.json();
-            if (h.audio_sample_rate) SR = Number(h.audio_sample_rate) || 16000;
-          }
-        } catch (_) {}
+          const r = await fetch(url);
+          if (r.status === 401 || !r.ok) return null; // unauthenticated / offline
+          return await r.json();
+        } catch (_) { return null; }
+      }
+
+      async function syncMetadata() {
+        // Detailed status (incl. audio_sample_rate) is auth-protected.
+        const status = await safeJson('/api/system/status');
+        if (status && status.audio_sample_rate) SR = Number(status.audio_sample_rate) || 16000;
 
         if (!businessParam) {
-          try {
-            const r = await fetch('/api/niches');
-            if (r.ok) {
-              const list = await r.json();
-              const found = Array.isArray(list) && list.find(n => n.id === niche);
-              if (found && found.default_business_name) {
-                activeBusiness = found.default_business_name;
-                applyHeader();
-              }
+          const list = await safeJson('/api/niches');
+          if (Array.isArray(list)) {
+            const found = list.find(n => n.id === niche);
+            if (found && found.default_business_name) {
+              activeBusiness = found.default_business_name;
+              applyHeader();
             }
-          } catch (_) {}
+          }
         }
       }
       const metaReady = syncMetadata();
@@ -723,20 +727,13 @@
 
       async function snapshotLeadIds() {
         knownLeadIds = new Set();
-        try {
-          const r = await fetch('/api/leads?limit=20');
-          if (!r.ok) return;
-          const rows = await r.json();
-          if (Array.isArray(rows)) rows.forEach(item => item.id && knownLeadIds.add(item.id));
-        } catch (_) {}
+        const rows = await safeJson('/api/leads?limit=20');
+        if (Array.isArray(rows)) rows.forEach(item => item.id && knownLeadIds.add(item.id));
       }
 
       async function pollForBooking() {
-        try {
-          const r = await fetch('/api/leads?limit=5');
-          if (!r.ok) return;
-          const rows = await r.json();
-          if (!Array.isArray(rows)) return;
+        const rows = await safeJson('/api/leads?limit=5');
+        if (!Array.isArray(rows)) return;
           for (const item of rows) {
             if (!item.id || knownLeadIds.has(item.id)) continue;
             const created = new Date(item.created_at).getTime();
