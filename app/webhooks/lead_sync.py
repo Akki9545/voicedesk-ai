@@ -1,0 +1,513 @@
+"""Async CRM lead-sync webhook engine.
+
+Reads the target webhook URL and optional HMAC signing secret dynamically from
+the SQLite ``settings`` table (falling back to ``.env`` ``CRM_WEBHOOK_URL`` /
+``CRM_WEBHOOK_SECRET``), signs payloads with ``X-Webhook-Signature`` (HMAC-SHA256
+hex digest), sends via ``httpx.AsyncClient`` with an 8-second timeout and 1
+automatic retry on network/5xx errors, and persists delivery status back to the
+``leads`` table.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import time
+import uuid
+from typing import Any
+
+import httpx
+from loguru import logger
+
+from app import db
+from app.agent.niches import DEFAULT_LANGUAGE, DEFAULT_NICHE_ID, resolve_business_name
+from app.config import get_settings
+
+DEFAULT_WEBHOOK_TIMEOUT_SEC = 8.0
+DEFAULT_WEBHOOK_RETRIES = 1
+_RETRY_BACKOFF_SEC = 0.35
+_RESPONSE_SNIPPET_LIMIT = 500
+
+# Keep strong references to background webhook tasks so they are not GC'd.
+_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _truncate(value: str | None, limit: int = _RESPONSE_SNIPPET_LIMIT) -> str:
+    if not value:
+        return ""
+    return str(value).strip()[:limit]
+
+
+def resolve_webhook_config() -> tuple[str, str]:
+    """Return ``(webhook_url, webhook_secret)`` from DB settings or ``.env`` fallback."""
+    env_settings = get_settings()
+    try:
+        raw = db.get_raw_settings()
+    except Exception:
+        raw = {}
+
+    url = (raw.get("webhook_url") or "").strip() or (env_settings.crm_webhook_url or "").strip()
+    secret = (raw.get("webhook_secret") or "").strip() or (
+        env_settings.crm_webhook_secret or ""
+    ).strip()
+    return url, secret
+
+
+def resolve_webhook_url() -> str:
+    """Return the active CRM webhook URL, or ``""`` if not configured."""
+    url, _ = resolve_webhook_config()
+    return url
+
+
+def compute_signature(body_bytes: bytes, secret: str) -> str:
+    """Compute HMAC-SHA256 hex digest for ``body_bytes`` using ``secret``."""
+    return hmac.new(secret.encode("utf-8"), body_bytes, hashlib.sha256).hexdigest()
+
+
+def build_lead_webhook_payload(
+    *,
+    lead_id: str | None = None,
+    call_id: str | None = None,
+    niche: str = DEFAULT_NICHE_ID,
+    business_name: str | None = None,
+    language: str = DEFAULT_LANGUAGE,
+    name: str = "",
+    phone: str = "",
+    requirement: str = "",
+    preferred_slot: str = "",
+    notes: str = "",
+    created_at: str | None = None,
+    source: str = "ai_voice_agent",
+    is_test: bool = False,
+) -> dict[str, Any]:
+    """Build the standardized ``lead.created`` JSON webhook payload."""
+    niche_id = (niche or "").strip().lower() or DEFAULT_NICHE_ID
+    resolved_business = (business_name or "").strip() or resolve_business_name(niche_id)
+    payload: dict[str, Any] = {
+        "event": "lead.created",
+        "lead_id": (lead_id or "").strip(),
+        "call_id": call_id,
+        "niche": niche_id,
+        "business_name": resolved_business,
+        "language": (language or "").strip() or DEFAULT_LANGUAGE,
+        "name": (name or "").strip(),
+        "phone": (phone or "").strip(),
+        "requirement": (requirement or "").strip(),
+        "preferred_slot": (preferred_slot or "").strip(),
+        "notes": (notes or "").strip(),
+        "created_at": created_at or db.utc_now_iso(),
+        "source": source,
+    }
+    if is_test:
+        payload["is_test"] = True
+    return payload
+
+
+def format_lead(
+    *,
+    name: str,
+    phone: str,
+    requirement: str,
+    preferred_slot: str,
+    notes: str = "",
+    niche: str = DEFAULT_NICHE_ID,
+    business_name: str | None = None,
+    language: str = DEFAULT_LANGUAGE,
+    lead_id: str | None = None,
+    call_id: str | None = None,
+    created_at: str | None = None,
+    source: str = "ai_voice_agent",
+) -> dict[str, Any]:
+    """Backwards-compatible alias for ``build_lead_webhook_payload``."""
+    return build_lead_webhook_payload(
+        lead_id=lead_id,
+        call_id=call_id,
+        niche=niche,
+        business_name=business_name,
+        language=language,
+        name=name,
+        phone=phone,
+        requirement=requirement,
+        preferred_slot=preferred_slot,
+        notes=notes,
+        created_at=created_at,
+        source=source,
+    )
+
+
+async def _post_json_with_retry(
+    url: str,
+    payload: dict[str, Any],
+    *,
+    secret: str = "",
+    timeout: float = DEFAULT_WEBHOOK_TIMEOUT_SEC,
+    retries: int = DEFAULT_WEBHOOK_RETRIES,
+) -> dict[str, Any]:
+    """POST JSON payload with optional HMAC signature and retry on network/5xx error."""
+    body_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    headers: dict[str, str] = {
+        "Content-Type": "application/json",
+        "User-Agent": "ai-voice-agent-webhook/1.0",
+    }
+    if secret:
+        headers["X-Webhook-Signature"] = compute_signature(body_bytes, secret)
+
+    max_attempts = max(1, 1 + int(retries))
+    started = time.perf_counter()
+    last_status_code: int | None = None
+    last_response_text = ""
+    last_error: str | None = None
+    attempts = 0
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for attempt in range(1, max_attempts + 1):
+            attempts = attempt
+            try:
+                resp = await client.post(url, content=body_bytes, headers=headers)
+                last_status_code = resp.status_code
+                last_response_text = _truncate(resp.text)
+
+                if 200 <= resp.status_code < 300:
+                    latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
+                    return {
+                        "sent": True,
+                        "status_code": resp.status_code,
+                        "response": last_response_text,
+                        "error": None,
+                        "attempts": attempts,
+                        "latency_ms": latency_ms,
+                    }
+
+                last_error = f"HTTP {resp.status_code}"
+                should_retry = 500 <= resp.status_code < 600 and attempt < max_attempts
+                if should_retry:
+                    logger.warning(
+                        "Webhook attempt {}/{} returned {} — retrying ({})",
+                        attempt,
+                        max_attempts,
+                        resp.status_code,
+                        url,
+                    )
+                    await asyncio.sleep(_RETRY_BACKOFF_SEC)
+                    continue
+
+                latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
+                return {
+                    "sent": False,
+                    "status_code": resp.status_code,
+                    "response": last_response_text,
+                    "error": last_error,
+                    "attempts": attempts,
+                    "latency_ms": latency_ms,
+                }
+            except httpx.RequestError as exc:
+                last_status_code = None
+                last_error = f"{type(exc).__name__}: {exc}"
+                last_response_text = _truncate(last_error)
+                if attempt < max_attempts:
+                    logger.warning(
+                        "Webhook attempt {}/{} network error ({}) — retrying ({})",
+                        attempt,
+                        max_attempts,
+                        last_error,
+                        url,
+                    )
+                    await asyncio.sleep(_RETRY_BACKOFF_SEC)
+                    continue
+
+                latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
+                return {
+                    "sent": False,
+                    "status_code": None,
+                    "response": last_response_text,
+                    "error": last_error,
+                    "attempts": attempts,
+                    "latency_ms": latency_ms,
+                }
+
+    latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
+    return {
+        "sent": False,
+        "status_code": last_status_code,
+        "response": last_response_text,
+        "error": last_error or "unknown_error",
+        "attempts": attempts,
+        "latency_ms": latency_ms,
+    }
+
+
+async def deliver_lead_webhook(
+    lead: dict[str, Any],
+    *,
+    timeout: float = DEFAULT_WEBHOOK_TIMEOUT_SEC,
+    retries: int = DEFAULT_WEBHOOK_RETRIES,
+) -> dict[str, Any]:
+    """Deliver a persisted lead record to the configured CRM webhook and update DB."""
+    lead_id = str(lead.get("id") or "")
+    payload = build_lead_webhook_payload(
+        lead_id=lead_id,
+        call_id=lead.get("call_id"),
+        niche=str(lead.get("niche") or DEFAULT_NICHE_ID),
+        business_name=lead.get("business_name"),
+        language=str(lead.get("language") or DEFAULT_LANGUAGE),
+        name=str(lead.get("name") or ""),
+        phone=str(lead.get("phone") or ""),
+        requirement=str(lead.get("requirement") or ""),
+        preferred_slot=str(lead.get("preferred_slot") or ""),
+        notes=str(lead.get("notes") or ""),
+        created_at=lead.get("created_at"),
+        source="ai_voice_agent",
+    )
+
+    url, secret = resolve_webhook_config()
+    if not url:
+        if lead_id:
+            try:
+                db.update_lead_webhook(
+                    lead_id,
+                    webhook_status="not_configured",
+                    webhook_http_code=None,
+                    webhook_response="webhook_url not configured",
+                )
+            except Exception:
+                logger.exception("Failed updating lead webhook_status=not_configured for {}", lead_id)
+        logger.warning("CRM webhook URL not configured — lead saved locally only: {}", lead_id or payload["name"])
+        return {
+            "sent": False,
+            "webhook_status": "not_configured",
+            "status_code": None,
+            "response": "webhook_url not configured",
+            "error": "no_webhook_url",
+            "attempts": 0,
+            "latency_ms": 0.0,
+            "payload": payload,
+        }
+
+    if lead_id:
+        try:
+            db.update_lead_webhook(
+                lead_id,
+                webhook_status="pending",
+                webhook_http_code=None,
+                webhook_response=None,
+            )
+        except Exception:
+            logger.exception("Failed updating lead webhook_status=pending for {}", lead_id)
+
+    try:
+        result = await _post_json_with_retry(
+            url,
+            payload,
+            secret=secret,
+            timeout=timeout,
+            retries=retries,
+        )
+    except Exception as exc:
+        logger.exception("Unexpected webhook error for lead {}", lead_id)
+        result = {
+            "sent": False,
+            "status_code": None,
+            "response": _truncate(f"{type(exc).__name__}: {exc}"),
+            "error": str(exc),
+            "attempts": 1,
+            "latency_ms": 0.0,
+        }
+
+    final_status = "sent" if result["sent"] else "failed"
+    if lead_id:
+        try:
+            db.update_lead_webhook(
+                lead_id,
+                webhook_status=final_status,
+                webhook_http_code=result.get("status_code"),
+                webhook_response=result.get("response") or result.get("error"),
+            )
+        except Exception:
+            logger.exception("Failed persisting webhook result for lead {}", lead_id)
+
+    if result["sent"]:
+        logger.info(
+            "Lead webhook sent ({}) lead_id={} attempts={} latency={}ms",
+            result.get("status_code"),
+            lead_id,
+            result.get("attempts"),
+            result.get("latency_ms"),
+        )
+    else:
+        logger.warning(
+            "Lead webhook failed ({}) lead_id={} error={}",
+            result.get("status_code"),
+            lead_id,
+            result.get("error"),
+        )
+
+    return {
+        **result,
+        "webhook_status": final_status,
+        "payload": payload,
+    }
+
+
+def schedule_lead_webhook(lead: dict[str, Any]) -> tuple[str, asyncio.Task[dict[str, Any]] | None]:
+    """Kick off async webhook delivery without blocking audio playback or HTTP responses.
+
+    Returns ``(initial_webhook_status, task_or_none)``.
+    """
+    lead_id = str(lead.get("id") or "")
+    url = resolve_webhook_url()
+    if not url:
+        if lead_id:
+            try:
+                db.update_lead_webhook(
+                    lead_id,
+                    webhook_status="not_configured",
+                    webhook_http_code=None,
+                    webhook_response="webhook_url not configured",
+                )
+            except Exception:
+                logger.exception("Failed marking lead {} as not_configured", lead_id)
+        return "not_configured", None
+
+    if lead_id:
+        try:
+            db.update_lead_webhook(
+                lead_id,
+                webhook_status="pending",
+                webhook_http_code=None,
+                webhook_response=None,
+            )
+        except Exception:
+            logger.exception("Failed marking lead {} as pending", lead_id)
+
+    task = asyncio.create_task(deliver_lead_webhook(lead))
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return "pending", task
+
+
+async def send_test_webhook(
+    *,
+    timeout: float = DEFAULT_WEBHOOK_TIMEOUT_SEC,
+    retries: int = DEFAULT_WEBHOOK_RETRIES,
+) -> dict[str, Any]:
+    """Send a realistic dummy sample lead (``is_test: true``) to the configured URL."""
+    url, secret = resolve_webhook_config()
+    if not url:
+        return {
+            "ok": False,
+            "sent": False,
+            "url": "",
+            "status_code": None,
+            "latency_ms": 0.0,
+            "response_preview": "",
+            "attempts": 0,
+            "error": "webhook_url is not configured in settings or .env",
+        }
+
+    pub = db.get_public_settings()
+    niche_id = str(pub.get("default_niche") or DEFAULT_NICHE_ID)
+    business_name = str(pub.get("default_business_name") or resolve_business_name(niche_id))
+    language = str(pub.get("default_language") or DEFAULT_LANGUAGE)
+
+    payload = build_lead_webhook_payload(
+        lead_id=f"test-lead-{uuid.uuid4().hex[:8]}",
+        call_id=f"test-call-{uuid.uuid4().hex[:8]}",
+        niche=niche_id,
+        business_name=business_name,
+        language=language,
+        name="Rahul Sharma",
+        phone="9876543210",
+        requirement="Consultation (Test Webhook)",
+        preferred_slot="Tomorrow 5:00 PM",
+        notes="Sample test payload triggered from /api/settings/webhook/test.",
+        source="ai_voice_agent",
+        is_test=True,
+    )
+
+    result = await _post_json_with_retry(
+        url,
+        payload,
+        secret=secret,
+        timeout=timeout,
+        retries=retries,
+    )
+    return {
+        "ok": bool(result["sent"]),
+        "sent": bool(result["sent"]),
+        "url": url,
+        "status_code": result.get("status_code"),
+        "latency_ms": result.get("latency_ms", 0.0),
+        "response_preview": _truncate(result.get("response")),
+        "attempts": result.get("attempts", 0),
+        "error": result.get("error"),
+    }
+
+
+async def push_lead(
+    *,
+    name: str,
+    phone: str,
+    requirement: str,
+    preferred_slot: str,
+    notes: str = "",
+    niche: str = DEFAULT_NICHE_ID,
+    business_name: str | None = None,
+    language: str = DEFAULT_LANGUAGE,
+    lead_id: str | None = None,
+    call_id: str | None = None,
+    source: str = "ai_voice_agent",
+    timeout: float = DEFAULT_WEBHOOK_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    """Backwards-compatible direct webhook delivery helper."""
+    payload = build_lead_webhook_payload(
+        lead_id=lead_id,
+        call_id=call_id,
+        niche=niche,
+        business_name=business_name,
+        language=language,
+        name=name,
+        phone=phone,
+        requirement=requirement,
+        preferred_slot=preferred_slot,
+        notes=notes,
+        source=source,
+    )
+    url, secret = resolve_webhook_config()
+    if not url:
+        logger.warning("CRM webhook URL not set — lead not delivered: {}", payload)
+        return {
+            "sent": False,
+            "payload": payload,
+            "status_code": None,
+            "error": "no_webhook_url",
+            "response": "webhook_url not configured",
+        }
+    result = await _post_json_with_retry(
+        url,
+        payload,
+        secret=secret,
+        timeout=timeout,
+        retries=DEFAULT_WEBHOOK_RETRIES,
+    )
+    return {
+        "sent": bool(result["sent"]),
+        "payload": payload,
+        "status_code": result.get("status_code"),
+        "error": result.get("error"),
+        "response": result.get("response"),
+    }
+
+
+__all__ = [
+    "build_lead_webhook_payload",
+    "compute_signature",
+    "deliver_lead_webhook",
+    "format_lead",
+    "push_lead",
+    "resolve_webhook_config",
+    "resolve_webhook_url",
+    "schedule_lead_webhook",
+    "send_test_webhook",
+]

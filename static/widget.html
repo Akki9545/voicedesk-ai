@@ -1,0 +1,1032 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Call Assistant</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='10' fill='%234F46E5'/%3E%3Cpath d='M16 7a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0v-6a3 3 0 0 0-3-3Zm6 9a6 6 0 0 1-12 0' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --font-sans: 'Inter', 'Segoe UI Variable', 'Segoe UI', 'Noto Sans Devanagari', 'Nirmala UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+
+      --accent: #4f46e5;
+      --accent-2: #6366f1;
+      --accent-soft: #eef2ff;
+      --accent-text: #4338ca;
+      --accent-glow: rgba(79, 70, 229, 0.28);
+
+      --page-bg: linear-gradient(160deg, #f8fafc 0%, #eef2ff 100%);
+      --card-bg: #ffffff;
+      --card-border: #e2e8f0;
+      --surface-muted: #f8fafc;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+
+      --ok: #16a34a;
+      --ok-soft: #f0fdf4;
+      --ok-border: #bbf7d0;
+      --ok-text: #15803d;
+
+      --warn: #d97706;
+      --warn-soft: #fffbeb;
+      --warn-text: #b45309;
+
+      --err: #dc2626;
+      --err-soft: #fef2f2;
+      --err-border: #fecaca;
+      --err-text: #b91c1c;
+
+      --bubble-bot: #f1f5f9;
+      --bubble-bot-text: #0f172a;
+      --shadow: 0 20px 50px -16px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.05);
+    }
+
+    /* Subtle tailored palettes by business niche */
+    [data-niche="dental"] {
+      --accent: #0d9488;
+      --accent-2: #14b8a6;
+      --accent-soft: #f0fdfa;
+      --accent-text: #0f766e;
+      --accent-glow: rgba(13, 148, 136, 0.28);
+      --page-bg: linear-gradient(160deg, #f8fafc 0%, #ecfeff 100%);
+    }
+    [data-niche="real_estate"] {
+      --accent: #2563eb;
+      --accent-2: #3b82f6;
+      --accent-soft: #eff6ff;
+      --accent-text: #1d4ed8;
+      --accent-glow: rgba(37, 99, 235, 0.26);
+      --page-bg: linear-gradient(160deg, #f8fafc 0%, #eff6ff 100%);
+    }
+    [data-niche="loan_finance"] {
+      --accent: #1d4ed8;
+      --accent-2: #4f46e5;
+      --accent-soft: #eef2ff;
+      --accent-text: #1e40af;
+      --accent-glow: rgba(29, 78, 216, 0.26);
+    }
+    [data-niche="solar_interior"] {
+      --accent: #d97706;
+      --accent-2: #f59e0b;
+      --accent-soft: #fffbeb;
+      --accent-text: #b45309;
+      --accent-glow: rgba(217, 119, 6, 0.26);
+      --page-bg: linear-gradient(160deg, #fffdf7 0%, #fffbeb 100%);
+    }
+
+    [data-theme="dark"] {
+      --page-bg: #0b1120;
+      --card-bg: #111827;
+      --card-border: #1e293b;
+      --surface-muted: #0f172a;
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --accent-soft: rgba(99, 102, 241, 0.18);
+      --accent-text: #c7d2fe;
+      --bubble-bot: #1e293b;
+      --bubble-bot-text: #f1f5f9;
+      --ok-soft: rgba(34, 197, 94, 0.14);
+      --ok-border: rgba(34, 197, 94, 0.34);
+      --ok-text: #86efac;
+      --err-soft: rgba(239, 68, 68, 0.14);
+      --err-border: rgba(239, 68, 68, 0.34);
+      --err-text: #fca5a5;
+      --shadow: 0 24px 60px -16px rgba(0, 0, 0, 0.65);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      font-family: var(--font-sans);
+      color: var(--text);
+      background: var(--page-bg);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+
+    /* When embedded inside a narrow iframe, fill cleanly without double-border padding */
+    body.is-embedded {
+      padding: 0;
+      background: var(--card-bg);
+    }
+
+    .widget {
+      width: 100%;
+      max-width: 390px;
+      height: min(560px, 100%);
+      min-height: 440px;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 22px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+
+    body.is-embedded .widget {
+      max-width: 100%;
+      height: 100%;
+      min-height: 0;
+      border-radius: 0;
+      border: none;
+      box-shadow: none;
+    }
+
+    /* Header */
+    .w-header {
+      padding: 18px 20px 16px;
+      background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+      color: #ffffff;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .w-brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    .w-avatar {
+      width: 40px;
+      height: 40px;
+      border-radius: 13px;
+      background: rgba(255, 255, 255, 0.2);
+      border: 1px solid rgba(255, 255, 255, 0.32);
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.02em;
+      flex-shrink: 0;
+      backdrop-filter: blur(6px);
+    }
+
+    .w-title-wrap { min-width: 0; }
+    .w-title {
+      margin: 0;
+      font-size: 15.5px;
+      font-weight: 700;
+      line-height: 1.25;
+      letter-spacing: -0.015em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .w-subtitle {
+      margin: 2px 0 0;
+      font-size: 12px;
+      opacity: 0.9;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .online-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #86efac;
+      box-shadow: 0 0 0 3px rgba(134, 239, 172, 0.28);
+      flex-shrink: 0;
+    }
+
+    .lang-pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.2);
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      font-size: 11px;
+      font-weight: 600;
+      color: #fff;
+      white-space: nowrap;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    /* Call control stage */
+    .w-stage {
+      padding: 20px 20px 14px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      background: linear-gradient(180deg, var(--accent-soft) 0%, var(--card-bg) 100%);
+      border-bottom: 1px solid var(--card-border);
+      flex-shrink: 0;
+    }
+
+    .mic-shell {
+      position: relative;
+      width: 108px;
+      height: 108px;
+      display: grid;
+      place-items: center;
+    }
+
+    .mic-ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 2px solid var(--accent);
+      opacity: 0;
+      transform: scale(0.72);
+      pointer-events: none;
+    }
+
+    .mic-btn {
+      width: 74px;
+      height: 74px;
+      border-radius: 50%;
+      border: none;
+      background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+      color: #ffffff;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      box-shadow: 0 12px 28px var(--accent-glow);
+      position: relative;
+      z-index: 2;
+      transition: transform 140ms ease, background 200ms ease, box-shadow 200ms ease;
+    }
+
+    .mic-btn:hover:not(:disabled) { transform: scale(1.04); }
+    .mic-btn:active:not(:disabled) { transform: scale(0.97); }
+    .mic-btn:disabled { opacity: 0.65; cursor: wait; }
+    .mic-btn:focus-visible { outline: 3px solid var(--accent-glow); outline-offset: 4px; }
+    .mic-btn svg { width: 28px; height: 28px; }
+
+    /* States */
+    .w-stage[data-state="connecting"] .mic-btn {
+      background: linear-gradient(135deg, #d97706 0%, #f59e0b 100%);
+      box-shadow: 0 12px 28px rgba(217, 119, 6, 0.3);
+    }
+    .w-stage[data-state="connecting"] .mic-ring.r1 {
+      border-color: #f59e0b;
+      animation: ringPulse 1.5s ease-out infinite;
+    }
+
+    .w-stage[data-state="listening"] .mic-btn {
+      background: linear-gradient(135deg, #16a34a 0%, #22c55e 100%);
+      box-shadow: 0 12px 28px rgba(22, 163, 74, 0.32);
+    }
+    .w-stage[data-state="listening"] .mic-ring.r1 {
+      border-color: #22c55e;
+      animation: ringPulse 2s ease-out infinite;
+    }
+    .w-stage[data-state="listening"] .mic-ring.r2 {
+      border-color: #22c55e;
+      animation: ringPulse 2s ease-out 0.85s infinite;
+    }
+
+    .w-stage[data-state="speaking"] .mic-btn {
+      background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+      transform: scale(1.05);
+      box-shadow: 0 14px 32px var(--accent-glow);
+    }
+    .w-stage[data-state="speaking"] .mic-ring.r1 {
+      border-color: var(--accent);
+      animation: ringPulseFast 1.25s ease-out infinite;
+    }
+    .w-stage[data-state="speaking"] .mic-ring.r2 {
+      border-color: var(--accent-2);
+      animation: ringPulseFast 1.25s ease-out 0.45s infinite;
+    }
+
+    .w-stage[data-state="error"] .mic-btn {
+      background: linear-gradient(135deg, #dc2626 0%, #ef4444 100%);
+      box-shadow: 0 12px 26px rgba(220, 38, 38, 0.28);
+    }
+
+    @keyframes ringPulse {
+      0% { opacity: 0.55; transform: scale(0.68); }
+      100% { opacity: 0; transform: scale(1.08); }
+    }
+    @keyframes ringPulseFast {
+      0% { opacity: 0.72; transform: scale(0.68); }
+      100% { opacity: 0; transform: scale(1.18); }
+    }
+
+    .w-status-row {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 22px;
+    }
+
+    .w-status {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .w-timer {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--surface-muted);
+      border: 1px solid var(--card-border);
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .w-hint {
+      margin: 3px 0 0;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      max-width: 280px;
+      line-height: 1.4;
+    }
+
+    .w-end-btn {
+      margin-top: 10px;
+      border: 1px solid var(--err-border);
+      background: var(--err-soft);
+      color: var(--err-text);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+    .w-end-btn:hover { background: var(--err); color: #fff; }
+    .hidden { display: none !important; }
+
+    /* Booking Confirmation Badge */
+    .booking-badge {
+      margin: 10px 16px 0;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--ok-soft);
+      border: 1px solid var(--ok-border);
+      color: var(--ok-text);
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      font-size: 12px;
+      flex-shrink: 0;
+      animation: popIn 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .booking-badge svg { width: 16px; height: 16px; flex-shrink: 0; margin-top: 1px; }
+    .booking-badge strong { display: block; font-size: 12.5px; line-height: 1.3; }
+    .booking-badge span { display: block; opacity: 0.9; margin-top: 1px; line-height: 1.35; }
+
+    @keyframes popIn {
+      from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    /* Live Captions */
+    .w-captions {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      scroll-behavior: smooth;
+    }
+
+    .cap-empty {
+      margin: auto;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--text-muted);
+      line-height: 1.55;
+      max-width: 240px;
+      padding: 8px;
+    }
+
+    .cap-row {
+      display: flex;
+      flex-direction: column;
+      max-width: 86%;
+      animation: fadeUp 160ms ease;
+    }
+    .cap-row.assistant { align-self: flex-start; align-items: flex-start; }
+    .cap-row.user { align-self: flex-end; align-items: flex-end; }
+
+    .cap-sender {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin: 0 4px 2px;
+    }
+
+    .cap-bubble {
+      padding: 8px 12px;
+      border-radius: 13px;
+      font-size: 13px;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+
+    .cap-row.assistant .cap-bubble {
+      background: var(--bubble-bot);
+      color: var(--bubble-bot-text);
+      border-bottom-left-radius: 4px;
+    }
+
+    .cap-row.user .cap-bubble {
+      background: var(--accent);
+      color: #ffffff;
+      border-bottom-right-radius: 4px;
+    }
+
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Footer */
+    .w-footer {
+      padding: 9px 16px;
+      border-top: 1px solid var(--card-border);
+      background: var(--surface-muted);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="widget" role="region" aria-label="AI Voice Assistant Widget">
+    <!-- Warm Header -->
+    <header class="w-header">
+      <div class="w-brand">
+        <div class="w-avatar" id="wAvatar" aria-hidden="true">SC</div>
+        <div class="w-title-wrap">
+          <h1 class="w-title" id="wTitle">Smile Care Dental Clinic</h1>
+          <p class="w-subtitle">
+            <span class="online-dot" aria-hidden="true"></span>
+            <span id="wSubtitle">Instant AI Receptionist</span>
+          </p>
+        </div>
+      </div>
+      <span class="lang-pill" id="wLangPill">हिंदी</span>
+    </header>
+
+    <!-- Animated Mic Button Stage -->
+    <section class="w-stage" id="wStage" data-state="idle">
+      <div class="mic-shell">
+        <span class="mic-ring r1" aria-hidden="true"></span>
+        <span class="mic-ring r2" aria-hidden="true"></span>
+        <button type="button" class="mic-btn" id="micBtn" aria-label="Start voice call">
+          <svg id="micIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="22"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="w-status-row">
+        <p class="w-status" id="wStatus">Tap to speak with us</p>
+        <span class="w-timer hidden" id="wTimer">00:00</span>
+      </div>
+      <p class="w-hint" id="wHint">Ask about pricing, availability, or book your appointment in seconds.</p>
+
+      <button type="button" class="w-end-btn hidden" id="endCallBtn">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>
+        End Call
+      </button>
+    </section>
+
+    <!-- Booking Confirmation Badge -->
+    <div class="booking-badge hidden" id="bookingBadge" role="status">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+        <polyline points="22 4 12 14.01 9 11.01"/>
+      </svg>
+      <div>
+        <strong id="bookingTitle">Request Confirmed!</strong>
+        <span id="bookingDetail">Our team has saved your booking details.</span>
+      </div>
+    </div>
+
+    <!-- Short Live Captions -->
+    <section class="w-captions" id="wCaptions" aria-live="polite" aria-label="Live conversation captions">
+      <div class="cap-empty" id="capEmpty">
+        Live captions will appear here as soon as your call starts.
+      </div>
+    </section>
+
+    <!-- Subtle Footer -->
+    <footer class="w-footer">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12v-2"/><path d="M9.5 17V7"/><path d="M14.5 19V5"/><path d="M19 15v-6"/></svg>
+      <span>Powered by VoiceDesk AI</span>
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // ---------- Query-Param Configuration ----------
+      const SPEAKER_MAP = {
+        ritu: 'ritu_hi_customer_warm',
+        simran: 'simran_enhi_customer',
+        ishita: 'ishita_enhi_customer',
+        shalini: 'shalini_enhi_customer',
+        shubh: 'shubh_enhi_companion',
+        sunny: 'sunny_enhi_customer',
+      };
+
+      const LANG_MAP = {
+        'hi': 'hi-IN',
+        'hi-in': 'hi-IN',
+        'mr': 'mr-IN',
+        'mr-in': 'mr-IN',
+        'en': 'en-IN',
+        'en-in': 'en-IN',
+      };
+
+      const LANG_DISPLAY = {
+        'hi-IN': 'हिंदी',
+        'mr-IN': 'मराठी',
+        'en-IN': 'English',
+      };
+
+      const NICHE_DEFAULTS = {
+        skin_hair: { business: 'Aura Skin & Hair Clinic', sub: 'Skin & Hair AI Desk' },
+        dental: { business: 'Smile Care Dental Clinic', sub: 'Dental AI Receptionist' },
+        real_estate: { business: 'Prime Vista Properties', sub: 'Property Advisor Desk' },
+        solar_interior: { business: 'SunCraft Solar Solutions', sub: 'Solar & Interior Desk' },
+        loan_finance: { business: 'FastTrack Finance Advisory', sub: 'Loan Advisory Desk' },
+      };
+
+      const qs = new URLSearchParams(window.location.search);
+      const rawNiche = (qs.get('niche') || 'dental').trim().toLowerCase();
+      const niche = NICHE_DEFAULTS[rawNiche] ? rawNiche : (rawNiche || 'dental');
+
+      const rawLang = (qs.get('lang') || qs.get('language') || 'hi-IN').trim().toLowerCase();
+      const language = LANG_MAP[rawLang] || 'hi-IN';
+
+      const rawSpeaker = (qs.get('speaker') || 'ritu').trim();
+      const speaker = SPEAKER_MAP[rawSpeaker.toLowerCase()] || rawSpeaker || 'ritu_hi_customer_warm';
+
+      const parsedPace = Number(qs.get('pace'));
+      const pace = Number.isFinite(parsedPace) && parsedPace >= 0.5 && parsedPace <= 2.0 ? parsedPace : 0.98;
+
+      const themeParam = (qs.get('theme') || '').trim().toLowerCase();
+      if (themeParam === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+      document.documentElement.setAttribute('data-niche', niche);
+
+      try {
+        if (window.self !== window.top) document.body.classList.add('is-embedded');
+      } catch (_) {
+        document.body.classList.add('is-embedded');
+      }
+
+      const businessParam = (qs.get('business') || qs.get('business_name') || '').trim();
+      let activeBusiness = businessParam || (NICHE_DEFAULTS[niche]?.business) || 'AI Assistant';
+
+      // ---------- DOM Refs ----------
+      const $ = id => document.getElementById(id);
+
+      function getInitials(text) {
+        const parts = String(text || '').trim().split(/\s+/).filter(Boolean).slice(0, 2);
+        return parts.map(p => p[0]).join('').toUpperCase() || 'AI';
+      }
+
+      function applyHeader() {
+        $('wTitle').textContent = activeBusiness;
+        $('wAvatar').textContent = getInitials(activeBusiness);
+        $('wSubtitle').textContent = NICHE_DEFAULTS[niche]?.sub || 'Instant AI Receptionist';
+        $('wLangPill').textContent = LANG_DISPLAY[language] || language;
+        document.title = `${activeBusiness} — AI Call Assistant`;
+      }
+      applyHeader();
+
+      // ---------- Runtime Config Sync ----------
+      let SR = 16000;
+      async function syncMetadata() {
+        try {
+          const r = await fetch('/health');
+          if (r.ok) {
+            const h = await r.json();
+            if (h.audio_sample_rate) SR = Number(h.audio_sample_rate) || 16000;
+          }
+        } catch (_) {}
+
+        if (!businessParam) {
+          try {
+            const r = await fetch('/api/niches');
+            if (r.ok) {
+              const list = await r.json();
+              const found = Array.isArray(list) && list.find(n => n.id === niche);
+              if (found && found.default_business_name) {
+                activeBusiness = found.default_business_name;
+                applyHeader();
+              }
+            }
+          } catch (_) {}
+        }
+      }
+      const metaReady = syncMetadata();
+
+      // ---------- UI Helpers ----------
+      function formatTimer(sec) {
+        const s = Math.max(0, Math.floor(sec));
+        return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+      }
+
+      function setStage(stageState, statusText, hintText) {
+        $('wStage').setAttribute('data-state', stageState);
+        if (statusText !== undefined) $('wStatus').textContent = statusText;
+        if (hintText !== undefined) $('wHint').textContent = hintText;
+
+        const micBtn = $('micBtn');
+        const endBtn = $('endCallBtn');
+        const active = stageState === 'listening' || stageState === 'speaking' || stageState === 'connecting';
+        endBtn.classList.toggle('hidden', !(stageState === 'listening' || stageState === 'speaking'));
+        micBtn.setAttribute('aria-label', active ? 'End voice call' : 'Start voice call');
+
+        if (stageState === 'listening' || stageState === 'speaking') {
+          $('micIcon').innerHTML = `<rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none"/>`;
+        } else {
+          $('micIcon').innerHTML = `
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="22"/>`;
+        }
+      }
+
+      function appendCaption(role, text) {
+        const cleaned = String(text || '').trim();
+        if (!cleaned) return;
+        const empty = $('capEmpty');
+        if (empty) empty.classList.add('hidden');
+        const box = $('wCaptions');
+        const row = document.createElement('div');
+        row.className = `cap-row ${role === 'user' ? 'user' : 'assistant'}`;
+        const sender = document.createElement('span');
+        sender.className = 'cap-sender';
+        sender.textContent = role === 'user' ? 'You' : 'Assistant';
+        const bubble = document.createElement('div');
+        bubble.className = 'cap-bubble';
+        bubble.textContent = cleaned;
+        row.appendChild(sender);
+        row.appendChild(bubble);
+        box.appendChild(row);
+        box.scrollTop = box.scrollHeight;
+      }
+
+      let confirmedLeadIds = new Set();
+      let knownLeadIds = new Set();
+      let callStartMs = 0;
+      let leadPollTimer = null;
+
+      function showBookingConfirmation(lead) {
+        if (!lead) return;
+        const key = String(lead.id || lead.lead_id || `${lead.name || ''}-${lead.preferred_slot || ''}`);
+        if (confirmedLeadIds.has(key)) return;
+        confirmedLeadIds.add(key);
+
+        const who = (lead.name || '').trim();
+        const slot = (lead.preferred_slot || '').trim();
+        const req = (lead.requirement || '').trim();
+        $('bookingTitle').textContent = who ? `Saved for ${who}` : 'Request Confirmed!';
+        $('bookingDetail').textContent = [req, slot].filter(Boolean).join(' · ') || 'We have saved your booking details and will reach out shortly.';
+        $('bookingBadge').classList.remove('hidden');
+      }
+
+      async function snapshotLeadIds() {
+        knownLeadIds = new Set();
+        try {
+          const r = await fetch('/api/leads?limit=20');
+          if (!r.ok) return;
+          const rows = await r.json();
+          if (Array.isArray(rows)) rows.forEach(item => item.id && knownLeadIds.add(item.id));
+        } catch (_) {}
+      }
+
+      async function pollForBooking() {
+        try {
+          const r = await fetch('/api/leads?limit=5');
+          if (!r.ok) return;
+          const rows = await r.json();
+          if (!Array.isArray(rows)) return;
+          for (const item of rows) {
+            if (!item.id || knownLeadIds.has(item.id)) continue;
+            const created = new Date(item.created_at).getTime();
+            if (Number.isFinite(created) && created >= (callStartMs - 3000) && item.niche === niche) {
+              knownLeadIds.add(item.id);
+              showBookingConfirmation(item);
+            }
+          }
+        } catch (_) {}
+      }
+
+      // ---------- Web Audio Int16 PCM + Echo Cancellation (matching dev.html) ----------
+      let audioCtx = null, ws = null, processor = null, source = null, silentGain = null, stream = null;
+      let isVoiceActive = false, isStarting = false;
+      let nextPlayTime = 0, activeSources = new Set(), oddByte = null;
+      let timerInterval = null, speakingTimer = null;
+
+      function createAudioContext() {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        try { return new Ctx({ sampleRate: SR }); }
+        catch (_) { return new Ctx(); }
+      }
+
+      function clearQueuedAudio() {
+        for (const s of activeSources) {
+          try { s.stop(); } catch (_) {}
+          try { s.disconnect(); } catch (_) {}
+        }
+        activeSources.clear();
+        clearTimeout(speakingTimer);
+        nextPlayTime = audioCtx ? audioCtx.currentTime : 0;
+        if (isVoiceActive) {
+          setStage('listening', 'Listening…', 'Speak naturally — you can interrupt anytime.');
+        }
+      }
+
+      function markSpeaking() {
+        if (!audioCtx || !isVoiceActive) return;
+        setStage('speaking', 'Speaking…', 'Feel free to speak anytime to interrupt.');
+        clearTimeout(speakingTimer);
+        const waitMs = Math.max(120, (nextPlayTime - audioCtx.currentTime) * 1000 + 220);
+        speakingTimer = setTimeout(() => {
+          if (isVoiceActive && activeSources.size === 0) {
+            setStage('listening', 'Listening…', 'Speak naturally — you can interrupt anytime.');
+          }
+        }, waitMs);
+      }
+
+      function playPcmChunk(arrayBuffer) {
+        if (!audioCtx) return;
+        if (audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
+
+        let bytes = new Uint8Array(arrayBuffer);
+        if (oddByte !== null) {
+          const merged = new Uint8Array(1 + bytes.length);
+          merged[0] = oddByte;
+          merged.set(bytes, 1);
+          bytes = merged;
+          oddByte = null;
+        }
+        if (bytes.length % 2 !== 0) {
+          oddByte = bytes[bytes.length - 1];
+          bytes = bytes.subarray(0, bytes.length - 1);
+        }
+        if (bytes.length === 0) return;
+
+        // Aligned DataView read for signed 16-bit LE PCM
+        const sampleCount = bytes.length / 2;
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const s16 = new Int16Array(sampleCount);
+        for (let i = 0; i < sampleCount; i++) s16[i] = view.getInt16(i * 2, true);
+
+        const f32 = new Float32Array(sampleCount);
+        for (let i = 0; i < sampleCount; i++) f32[i] = s16[i] / 32768.0;
+
+        const buffer = audioCtx.createBuffer(1, f32.length, SR);
+        buffer.copyToChannel(f32, 0);
+
+        const src = audioCtx.createBufferSource();
+        src.buffer = buffer;
+        src.connect(audioCtx.destination);
+
+        const now = audioCtx.currentTime;
+        if (nextPlayTime < now) {
+          nextPlayTime = now + 0.02;
+        }
+        activeSources.add(src);
+        src.onended = () => {
+          activeSources.delete(src);
+          try { src.disconnect(); } catch (_) {}
+          if (activeSources.size === 0 && isVoiceActive) {
+            clearTimeout(speakingTimer);
+            speakingTimer = setTimeout(() => {
+              if (activeSources.size === 0 && isVoiceActive) {
+                setStage('listening', 'Listening…', 'Speak naturally — you can interrupt anytime.');
+              }
+            }, 220);
+          }
+        };
+        src.start(nextPlayTime);
+        nextPlayTime += buffer.duration;
+        markSpeaking();
+      }
+
+      async function startCall() {
+        if (isVoiceActive || isStarting) return;
+        isStarting = true;
+        $('micBtn').disabled = true;
+        $('bookingBadge').classList.add('hidden');
+        confirmedLeadIds = new Set();
+        oddByte = null;
+        nextPlayTime = 0;
+        setStage('connecting', 'Connecting…', 'Setting up your microphone securely.');
+
+        let ctx;
+        let resumePromise;
+        try {
+          ctx = createAudioContext();
+          audioCtx = ctx;
+          resumePromise = ctx.resume();
+        } catch (_) {
+          isStarting = false;
+          $('micBtn').disabled = false;
+          setStage('error', 'Audio not supported', 'Please try opening this page in Chrome, Safari, or Edge.');
+          return;
+        }
+
+        try {
+          await Promise.all([resumePromise, metaReady, snapshotLeadIds()]);
+        } catch (_) {}
+
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+              channelCount: 1,
+              sampleRate: SR,
+            },
+          });
+        } catch (_) {
+          stopCall(true);
+          setStage('error', 'Microphone blocked', 'Please allow microphone access and tap again to start.');
+          return;
+        }
+
+        if (!audioCtx) {
+          try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+          stream = null;
+          isStarting = false;
+          $('micBtn').disabled = false;
+          return;
+        }
+
+        source = audioCtx.createMediaStreamSource(stream);
+        processor = audioCtx.createScriptProcessor(4096, 1, 1);
+        silentGain = audioCtx.createGain();
+        silentGain.gain.value = 0;
+        processor.onaudioprocess = e => {
+          if (!ws || ws.readyState !== WebSocket.OPEN) return;
+          const f32 = e.inputBuffer.getChannelData(0);
+          const s16 = new Int16Array(f32.length);
+          for (let i = 0; i < f32.length; i++) {
+            const v = Math.max(-1, Math.min(1, f32[i]));
+            s16[i] = v < 0 ? v * 0x8000 : v * 0x7FFF;
+          }
+          ws.send(s16.buffer);
+        };
+        source.connect(processor);
+        processor.connect(silentGain);
+        silentGain.connect(audioCtx.destination);
+
+        const wsParams = new URLSearchParams();
+        wsParams.set('niche', niche);
+        wsParams.set('language', language);
+        if (activeBusiness) wsParams.set('business_name', activeBusiness);
+        wsParams.set('speaker', speaker);
+        wsParams.set('pace', String(pace));
+
+        const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
+        const wsUrl = `${wsProto}://${location.host}/ws/voice?${wsParams.toString()}`;
+        callStartMs = Date.now();
+        ws = new WebSocket(wsUrl);
+        ws.binaryType = 'arraybuffer';
+
+        ws.onopen = () => {
+          isStarting = false;
+          isVoiceActive = true;
+          $('micBtn').disabled = false;
+          nextPlayTime = audioCtx ? audioCtx.currentTime : 0;
+          setStage('listening', 'Listening…', 'Please wait a moment for the greeting.');
+          $('wTimer').textContent = '00:00';
+          $('wTimer').classList.remove('hidden');
+          clearInterval(timerInterval);
+          timerInterval = setInterval(() => {
+            $('wTimer').textContent = formatTimer((Date.now() - callStartMs) / 1000);
+          }, 1000);
+          clearInterval(leadPollTimer);
+          leadPollTimer = setInterval(pollForBooking, 4000);
+        };
+
+        ws.onmessage = ev => {
+          if (typeof ev.data === 'string') {
+            let m;
+            try { m = JSON.parse(ev.data); } catch (_) { return; }
+            if (m.type === 'transcript') appendCaption('user', m.text);
+            else if (m.type === 'bot_say') appendCaption('assistant', m.text);
+            else if (m.type === 'clear_audio') clearQueuedAudio();
+            else if (m.type === 'lead') showBookingConfirmation(m.lead || m);
+            else if (m.type === 'end') stopCall(false, 'Call ended');
+            else if (m.type === 'error') {
+              stopCall(true);
+              setStage('error', 'Unable to connect', m.message || 'Please try again in a moment.');
+            }
+          } else if (ev.data instanceof ArrayBuffer) {
+            playPcmChunk(ev.data);
+          }
+        };
+
+        ws.onclose = () => {
+          if (isVoiceActive || isStarting) stopCall(false, 'Call ended');
+        };
+
+        ws.onerror = () => {
+          if (isVoiceActive || isStarting) {
+            stopCall(true);
+            setStage('error', 'Connection lost', 'Please check your connection and tap to retry.');
+          }
+        };
+      }
+
+      function stopCall(silent, endTitle) {
+        const hadSession = isVoiceActive;
+        isStarting = false;
+        isVoiceActive = false;
+        $('micBtn').disabled = false;
+        clearInterval(timerInterval);
+        clearInterval(leadPollTimer);
+        clearTimeout(speakingTimer);
+        timerInterval = null;
+        leadPollTimer = null;
+        clearQueuedAudio();
+
+        const socket = ws;
+        ws = null;
+        if (socket) {
+          socket.onclose = null;
+          socket.onerror = null;
+          try {
+            if (socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ type: 'end' }));
+            }
+            socket.close();
+          } catch (_) {}
+        }
+
+        try { if (processor) processor.disconnect(); } catch (_) {}
+        try { if (silentGain) silentGain.disconnect(); } catch (_) {}
+        try { if (source) source.disconnect(); } catch (_) {}
+        try { if (stream) stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+
+        const ctx = audioCtx;
+        audioCtx = null;
+        if (ctx) {
+          try { ctx.close(); } catch (_) {}
+        }
+
+        processor = silentGain = source = stream = null;
+        oddByte = null;
+        nextPlayTime = 0;
+
+        if (!silent) {
+          setStage('idle', endTitle || 'Tap to speak with us', 'Tap the button anytime to start a new call.');
+        } else {
+          $('endCallBtn').classList.add('hidden');
+        }
+        if (hadSession) {
+          setTimeout(pollForBooking, 700);
+        }
+      }
+
+      $('micBtn').addEventListener('click', () => {
+        (isVoiceActive || isStarting) ? stopCall(false, 'Call ended') : startCall();
+      });
+      $('endCallBtn').addEventListener('click', () => stopCall(false, 'Call ended'));
+      window.addEventListener('beforeunload', () => stopCall(true));
+    })();
+  </script>
+</body>
+</html>

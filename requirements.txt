@@ -1,0 +1,29 @@
+# Hinglish AI Voice Calling Agent — core stack (verified install: Python 3.12, Windows)
+# Installed & import-verified 2026-12-30. Pinned to exact versions in venv.
+
+# Voice agent framework (Silero VAD + onnxruntime bundled in base;
+# deepgram/google/openai/sarvam service modules bundled in base;
+# [google] adds google-genai for Gemini LLM/TTS, [openai] adds openai SDK + httpx[http2],
+# [sarvam] adds sarvamai==0.1.28 which pipecat.services.sarvam.stt imports at module load)
+pipecat-ai[google,openai,sarvam]==1.19.0
+
+# Web server
+fastapi==0.170.4
+uvicorn[standard]==0.58.0
+
+# Real-time audio streaming (used by pipecat websocket services incl. Sarvam STT/TTS, Deepgram)
+websockets==17.4
+
+# Env + validation
+python-dotenv==1.2.5
+pydantic==2.14.4
+
+# HTTP client (CRM webhook, API calls)
+httpx==0.29.0
+
+# LLM/TTS/STT SDKs (required by pipecat service modules)
+google-genai==3.12.0
+openai==3.76.1
+
+# VAD inference engine (Silero ONNX)
+onnxruntime==1.32.0

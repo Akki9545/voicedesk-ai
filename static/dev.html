@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Multi-Niche Hinglish AI Voice Agent — Test</title>
+  <style>
+    :root { --bg:#0f172a; --panel:#1e293b; --accent:#38bdf8; --ok:#22c55e; --err:#ef4444; --text:#e2e8f0; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:'Segoe UI',system-ui,sans-serif; background:var(--bg); color:var(--text); }
+    header { padding:18px 24px; background:var(--panel); display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;}
+    header h1 { font-size:18px; margin:0; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+    header h1 span.accent { color:var(--accent); }
+    #activeBadge { font-size:12px; font-weight:600; padding:3px 10px; border-radius:999px; background:#0b1220; border:1px solid #334155; color:#bae6fd; }
+    #health { font-size:13px; }
+    .switcher-bar { margin:14px 18px 0; padding:12px 16px; background:var(--panel); border-radius:12px; border:1px solid #334155; display:grid; grid-template-columns:1fr 1fr 1.3fr; gap:12px; align-items:end; }
+    @media (max-width:780px){ .switcher-bar { grid-template-columns:1fr; } }
+    .switcher-bar label { margin:0 0 4px; font-size:12px; color:#94a3b8; }
+    .switcher-bar select, .switcher-bar input[type=text] { padding:8px 10px; font-size:14px; }
+    main { display:grid; grid-template-columns:1fr 1fr; gap:18px; padding:14px 18px 18px; }
+    @media (max-width:900px){ main { grid-template-columns:1fr; } }
+    .card { background:var(--panel); border-radius:12px; padding:16px; }
+    .card h2 { font-size:15px; margin:0 0 10px; color:var(--accent); }
+    .status-dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; background:#64748b; }
+    .status-dot.on { background:var(--ok); } .status-dot.off { background:var(--err); }
+    .keys { font-size:12px; margin:8px 0; line-height:1.7; }
+    .keys b { color:var(--text); }
+    label { font-size:12px; color:#94a3b8; display:block; margin:10px 0 4px; }
+    select, input[type=text] { width:100%; padding:9px; border-radius:8px; border:1px solid #334155; background:#0b1220; color:var(--text); font-size:14px; }
+    button { border:none; border-radius:8px; padding:10px 16px; font-size:14px; font-weight:600; cursor:pointer; margin-top:12px; }
+    button.primary { background:var(--accent); color:#082f49; }
+    button.voice { background:var(--ok); color:#052e16; }
+    button.voice.active { background:var(--err); color:#fff; }
+    button.secondary { background:#334155; color:var(--text); margin-left:8px; }
+    button:disabled { opacity:.5; cursor:not-allowed; }
+    .btn-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+    .btn-row button.secondary { margin-left:0; }
+    .voice-controls { display:grid; grid-template-columns:1.6fr 1fr; gap:10px; margin:10px 0 4px; }
+    .voice-controls label { margin:0 0 4px; }
+    .voice-controls select { padding:7px 9px; font-size:13px; }
+    @media (max-width:520px){ .voice-controls { grid-template-columns:1fr; } }
+    .stats { margin-top:10px; padding:7px 10px; border-radius:8px; background:#0b1220; border:1px solid #334155; font-size:12px; font-family:ui-monospace,SFMono-Regular,Consolas,monospace; color:#cbd5e1; }
+    .stats b { color:var(--accent); }
+    .log { background:#0b1220; border-radius:8px; padding:10px; height:220px; overflow-y:auto; font-size:13px; line-height:1.6; }
+    .log .me { color:var(--accent); } .log .bot { color:#a5b4fc; } .log .sys { color:#94a3b8; font-style:italic; }
+    .log .lead { color:var(--ok); } .log .err { color:var(--err); }
+    .badge { display:inline-block; font-size:11px; padding:2px 8px; border-radius:10px; background:#334155; }
+    .badge.on { background:#14532d; color:#bbf7d0; } .badge.off { background:#450a0a; color:#fecaca; }
+    .hint { font-size:12px; color:#94a3b8; margin-top:8px; line-height:1.6; }
+    .err { color:var(--err); font-size:13px; margin-top:8px; white-space:pre-wrap; }
+    hr { border:none; border-top:1px solid #334155; margin:14px 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>🎙️ <span class="accent">Multi-Niche</span> Hinglish AI Voice Agent <span id="activeBadge">Loading niche…</span></h1>
+    <div id="health">loading…</div>
+  </header>
+
+  <section class="switcher-bar" aria-label="Niche, Language and Business Name Switcher">
+    <div>
+      <label for="nicheSelect">Industry / Niche</label>
+      <select id="nicheSelect">
+        <option value="skin_hair">Skin &amp; Hair Clinic</option>
+      </select>
+    </div>
+    <div>
+      <label for="languageSelect">Language</label>
+      <select id="languageSelect">
+        <option value="hi-IN" selected>Hindi (Devanagari)</option>
+        <option value="mr-IN">Marathi (Devanagari)</option>
+        <option value="en-IN">English (India)</option>
+      </select>
+    </div>
+    <div>
+      <label for="businessNameInput">Business Name (Live Demo Override)</label>
+      <input type="text" id="businessNameInput" placeholder="e.g. Aura Skin & Hair Clinic" />
+    </div>
+  </section>
+
+  <main>
+    <!-- Text chat test -->
+    <div class="card">
+      <h2>1 · Test the Hinglish prompt (text, zero voice cost)</h2>
+      <label>LLM provider</label>
+      <select id="provider">
+        <option value="gemini" selected>Gemini Flash</option>
+        <option value="openai">OpenAI GPT-4o-mini</option>
+      </select>
+      <label>Your message (Hinglish / English)</label>
+      <input type="text" id="msg" placeholder="e.g. Hello, mujhe HydraFacial ya appointment book karni hai" />
+      <button class="primary" id="sendBtn">Send to agent</button>
+      <div id="leadBox" class="err" style="display:none"></div>
+      <div class="hint">The agent answers in short Hinglish. When it decides to book, the
+        <b>save_lead</b> JSON it extracted shows up above the log.</div>
+      <hr/>
+      <h2>Conversation log</h2>
+      <div class="log" id="log"></div>
+    </div>
+
+    <!-- Voice streaming test -->
+    <div class="card">
+      <h2>2 · Mic-to-voice streaming (needs API keys)</h2>
+      <div class="keys" id="voiceKeys">checking…</div>
+      <div class="voice-controls">
+        <div>
+          <label for="voiceSpeaker">Voice</label>
+          <select id="voiceSpeaker">
+            <optgroup label="Female (Hinglish / Hindi)">
+              <option value="simran_enhi_customer">Simran — Hinglish (customer)</option>
+              <option value="ishita_enhi_customer">Ishita — Hinglish (customer)</option>
+              <option value="shalini_enhi_customer">Shalini — Hinglish (customer)</option>
+              <option value="ritu_hi_customer_warm" selected>Ritu — Hindi warm (customer)</option>
+            </optgroup>
+            <optgroup label="Male (Hinglish)">
+              <option value="shubh_enhi_companion">Shubh — Hinglish (companion)</option>
+              <option value="sunny_enhi_customer">Sunny — Hinglish (customer)</option>
+            </optgroup>
+          </select>
+        </div>
+        <div>
+          <label for="voicePace">Speed</label>
+          <select id="voicePace">
+            <option value="0.90">0.90x (slower)</option>
+            <option value="0.95">0.95x</option>
+            <option value="0.98" selected>0.98x</option>
+            <option value="1.0">1.0x (normal)</option>
+            <option value="1.05">1.05x (faster)</option>
+          </select>
+        </div>
+      </div>
+      <div class="btn-row">
+        <button class="voice" id="voiceBtn">🎤 Start mic test</button>
+        <button class="secondary" id="beepBtn" type="button">🔊 Test Speaker (Beep)</button>
+      </div>
+      <div class="stats" id="voiceStats">
+        TX mic chunks: <b id="statTx">0</b> |
+        RX audio KB: <b id="statRx">0.0</b> |
+        AudioCtx state: <b id="statCtx">closed</b>
+      </div>
+      <div class="hint">
+        Speak in Hinglish. The agent's Sarvam Bulbul voice streams back to your speakers in real
+        time. You can <b>interrupt</b> it mid-sentence (Silero VAD barge-in).
+        <br><br>
+        <b>Note:</b> the browser must allow mic access (serve over <code>http://127.0.0.1</code>,
+        not a public URL, and you'll be asked to allow the microphone).
+      </div>
+      <hr/>
+      <div class="log" id="vlog"></div>
+    </div>
+  </main>
+
+<script>
+  const $ = id => document.getElementById(id);
+  let SR = 16000;              // synced from /health audio_sample_rate
+  let chatHistory = [];
+  let nichesById = {};
+
+  function getActiveNiche(){
+    const id = $('nicheSelect').value || 'skin_hair';
+    return nichesById[id] || { id, label: id, default_business_name: '' };
+  }
+
+  function getActiveLanguage(){
+    return $('languageSelect').value || 'hi-IN';
+  }
+
+  function getActiveLanguageLabel(){
+    const el = $('languageSelect');
+    const opt = el.options[el.selectedIndex];
+    return opt ? opt.textContent : getActiveLanguage();
+  }
+
+  function getActiveBusinessName(){
+    const override = $('businessNameInput').value.trim();
+    if(override) return override;
+    return getActiveNiche().default_business_name || '';
+  }
+
+  function updateActiveBadge(){
+    const niche = getActiveNiche();
+    const biz = getActiveBusinessName() || niche.default_business_name || 'Demo Business';
+    $('activeBadge').textContent = `${biz} · ${niche.label} · ${getActiveLanguage()}`;
+    if(lastHealth) renderHealthSummary();
+  }
+
+  async function loadNiches(){
+    try {
+      const r = await fetch('/api/niches');
+      if(!r.ok) throw new Error(`HTTP ${r.status}`);
+      const list = await r.json();
+      nichesById = {};
+      const sel = $('nicheSelect');
+      sel.innerHTML = '';
+      for(const n of list){
+        nichesById[n.id] = n;
+        const opt = document.createElement('option');
+        opt.value = n.id;
+        opt.textContent = n.label;
+        sel.appendChild(opt);
+      }
+      if(list.length){
+        const initial = nichesById['skin_hair'] ? 'skin_hair' : list[0].id;
+        sel.value = initial;
+        $('businessNameInput').value = nichesById[initial].default_business_name;
+      }
+      updateActiveBadge();
+    } catch(e){
+      $('activeBadge').textContent = 'niche load failed';
+      logLine($('log'), 'err', 'Failed to load /api/niches: ' + e.message);
+    }
+  }
+  const nichesReady = loadNiches();
+
+  // ---------- health ----------
+  let lastHealth = null;
+  let voiceControlsTouched = false;
+
+  function syncVoiceControls(speaker, pace){
+    if(voiceControlsTouched) return;
+    const spEl = $('voiceSpeaker');
+    const pcEl = $('voicePace');
+    if(speaker){
+      if(![...spEl.options].some(o => o.value === speaker)){
+        const opt = document.createElement('option');
+        opt.value = speaker;
+        opt.textContent = speaker + ' (env)';
+        spEl.appendChild(opt);
+      }
+      spEl.value = speaker;
+    }
+    if(pace !== undefined && pace !== null && pace !== ''){
+      const target = Number(pace);
+      if(Number.isFinite(target)){
+        let match = [...pcEl.options].find(o => Math.abs(Number(o.value) - target) < 0.001);
+        if(!match){
+          match = document.createElement('option');
+          match.value = String(pace);
+          match.textContent = String(pace) + 'x (env)';
+          pcEl.appendChild(match);
+        }
+        pcEl.value = match.value;
+      }
+    }
+  }
+
+  function renderVoiceSummary(){
+    if(!lastHealth) return;
+    const h = lastHealth;
+    const k = h.keys;
+    const dot = (on)=>`<span class="status-dot ${on?'on':'off'}"></span>`;
+    const activeSpeaker = $('voiceSpeaker').value || h.tts_speaker || 'default';
+    const activePace = $('voicePace').value || h.tts_pace || 1.0;
+    $('voiceKeys').innerHTML =
+      `<b>Keys:</b> ${dot(k.sarvam)}Sarvam ${dot(k.gemini)}Gemini ${dot(k.openai)}OpenAI ` +
+      `${dot(k.deepgram)}Deepgram ${dot(h.crm_webhook_configured)}CRM-hook<br>` +
+      `<b>Voice:</b> <span id="voiceActive"></span><br>` +
+      (h.voice_ready
+        ? `<b>Ready to test mic → voice.</b>`
+        : `Add the missing keys in <code>.env</code> and restart the server, then reload this page.`);
+    $('voiceActive').textContent = `${activeSpeaker} @ ${activePace}x · ${getActiveLanguage()} · ${SR} Hz`;
+  }
+
+  function renderHealthSummary(){
+    if(!lastHealth) return;
+    const h = lastHealth;
+    const dot = (on)=>`<span class="status-dot ${on?'on':'off'}"></span>`;
+    const activeBiz = getActiveBusinessName() || h.business_name;
+    const activeLabel = getActiveNiche().label;
+    $('health').innerHTML =
+      `${dot(h.status==='ok')}<span id="healthBiz"></span> · LLM:${h.llm_provider} STT:${h.stt_provider} ` +
+      `<span class="badge ${h.voice_ready?'on':'off'}">voice ${h.voice_ready?'ready':'keys missing'}</span>`;
+    $('healthBiz').textContent = `${activeBiz} (${activeLabel})`;
+  }
+
+  async function loadHealth(){
+    try {
+      const r = await fetch('/health'); const h = await r.json();
+      lastHealth = h;
+      if(h.audio_sample_rate) SR = Number(h.audio_sample_rate) || 16000;
+      renderHealthSummary();
+      syncVoiceControls(h.tts_speaker, h.tts_pace);
+      renderVoiceSummary();
+    } catch(e){ $('health').textContent = 'health check failed: '+e.message; }
+  }
+  const healthReady = loadHealth();
+
+  function logLine(el, cls, text){
+    const d=document.createElement('div'); d.className=cls; d.textContent=text;
+    el.appendChild(d); el.scrollTop=el.scrollHeight;
+  }
+
+  // ---------- text chat ----------
+  $('sendBtn').onclick = async ()=>{
+    const msg=$('msg').value.trim(); if(!msg) return;
+    const provider=$('provider').value;
+    const niche=getActiveNiche().id;
+    const language=getActiveLanguage();
+    const business_name=getActiveBusinessName();
+    logLine($('log'),'me',msg);
+    $('msg').value='';
+    const leadBox=$('leadBox'); leadBox.style.display='none';
+    $('sendBtn').disabled=true;
+    try {
+      const r=await fetch('/test-chat',{method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({provider, message:msg, history:chatHistory, niche, language, business_name})});
+      const j=await r.json();
+      if(!r.ok){ logLine($('log'),'err',JSON.stringify(j)); $('sendBtn').disabled=false; return; }
+      chatHistory.push({role:'user',content:msg});
+      chatHistory.push({role:'assistant',content:j.reply||''});
+      logLine($('log'),'bot',j.reply||'(no text reply)');
+      if(j.lead_calls && j.lead_calls.length){
+        leadBox.style.display='block'; leadBox.style.color='var(--ok)';
+        leadBox.textContent='save_lead tool called → '+JSON.stringify(j.lead_calls,null,2);
+      }
+    } catch(e){ logLine($('log'),'err','request failed: '+e.message); }
+    $('sendBtn').disabled=false;
+  };
+  $('msg').addEventListener('keydown',e=>{ if(e.key==='Enter') $('sendBtn').click(); });
+
+  // ---------- voice streaming ----------
+  let audioCtx=null, ws=null, processor=null, source=null, silentGain=null, stream=null;
+  let isVoiceActive=false, isStarting=false;
+  let nextPlayTime=0, activeSources=new Set(), oddByte=null;
+  let txChunks=0, rxBytes=0;
+
+  function vlog(cls,text){ logLine($('vlog'),cls,text); }
+
+  function updateStats(){
+    $('statTx').textContent = String(txChunks);
+    $('statRx').textContent = (rxBytes/1024).toFixed(1);
+    $('statCtx').textContent = audioCtx ? audioCtx.state : 'closed';
+  }
+
+  function clearQueuedAudio(){
+    for(const s of activeSources){
+      try{ s.stop(); }catch(e){}
+      try{ s.disconnect(); }catch(e){}
+    }
+    activeSources.clear();
+    nextPlayTime = audioCtx ? audioCtx.currentTime : 0;
+  }
+
+  function createAudioContext(){
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    let ctx;
+    try {
+      ctx = new Ctx({ sampleRate: SR });
+    } catch(e){
+      ctx = new Ctx();
+    }
+    ctx.onstatechange = ()=> updateStats();
+    return ctx;
+  }
+
+  function playPcmChunk(arrayBuffer){
+    if(!audioCtx) return;
+    if(audioCtx.state === 'suspended'){
+      audioCtx.resume().catch(err=> vlog('err','AudioCtx resume failed: '+err.message));
+    }
+
+    let bytes = new Uint8Array(arrayBuffer);
+    if(oddByte !== null){
+      const merged = new Uint8Array(1 + bytes.length);
+      merged[0] = oddByte;
+      merged.set(bytes, 1);
+      bytes = merged;
+      oddByte = null;
+    }
+    if(bytes.length % 2 !== 0){
+      oddByte = bytes[bytes.length - 1];
+      bytes = bytes.subarray(0, bytes.length - 1);
+    }
+    if(bytes.length === 0) return;
+
+    // Copy into an aligned ArrayBuffer view before decoding signed 16-bit LE PCM.
+    const sampleCount = bytes.length / 2;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const s16 = new Int16Array(sampleCount);
+    for(let i=0;i<sampleCount;i++) s16[i] = view.getInt16(i*2, true);
+
+    const f32 = new Float32Array(sampleCount);
+    for(let i=0;i<sampleCount;i++) f32[i] = s16[i] / 32768.0;
+
+    const buffer = audioCtx.createBuffer(1, f32.length, SR);
+    buffer.copyToChannel(f32, 0);
+
+    const src = audioCtx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(audioCtx.destination);
+
+    const now = audioCtx.currentTime;
+    if(nextPlayTime < now){
+      nextPlayTime = now + 0.02; // small jitter cushion for smooth streaming
+    }
+    activeSources.add(src);
+    src.onended = ()=>{
+      activeSources.delete(src);
+      try{ src.disconnect(); }catch(e){}
+    };
+    src.start(nextPlayTime);
+    nextPlayTime += buffer.duration;
+  }
+
+  $('beepBtn').onclick = async ()=>{
+    let ctx = audioCtx;
+    let ownsCtx = false;
+    try {
+      if(!ctx || ctx.state === 'closed'){
+        ctx = createAudioContext();
+        ownsCtx = true;
+      }
+      const resumePromise = ctx.resume();
+      await resumePromise;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 440;
+      const t0 = ctx.currentTime;
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.exponentialRampToValueAtTime(0.25, t0 + 0.02);
+      gain.gain.setValueAtTime(0.25, t0 + 0.25);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.3);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.3);
+      osc.onended = ()=>{
+        try{ osc.disconnect(); gain.disconnect(); }catch(e){}
+        if(ownsCtx && ctx && ctx !== audioCtx){
+          ctx.close().catch(()=>{});
+        }
+      };
+      updateStats();
+      vlog('sys', `Test beep played (440 Hz, 0.3s, AudioCtx=${ctx.state}, rate=${ctx.sampleRate} Hz)`);
+    } catch(e){
+      vlog('err', 'Test beep failed: ' + e.message);
+      if(ownsCtx && ctx && ctx !== audioCtx){
+        try{ ctx.close(); }catch(_){}
+      }
+    }
+  };
+
+  async function startVoice(){
+    if(isVoiceActive || isStarting) return;
+    isStarting = true;
+    $('voiceBtn').disabled = true;
+
+    txChunks = 0;
+    rxBytes = 0;
+    oddByte = null;
+    nextPlayTime = 0;
+
+    // Create & resume AudioContext synchronously inside the click handler gesture.
+    let ctx;
+    let resumePromise;
+    try {
+      ctx = createAudioContext();
+      audioCtx = ctx;
+      resumePromise = ctx.resume();
+      updateStats();
+    } catch(e){
+      vlog('err','AudioContext failed: '+e.message);
+      isStarting = false;
+      $('voiceBtn').disabled = false;
+      return;
+    }
+
+    try {
+      await Promise.all([resumePromise, healthReady, nichesReady]);
+      updateStats();
+    } catch(e){
+      vlog('err','AudioContext resume failed: '+e.message);
+    }
+
+    vlog('sys',`AudioCtx ready (state=${ctx.state}, ctxRate=${ctx.sampleRate} Hz, playbackSR=${SR} Hz). Requesting microphone…`);
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio:{
+          echoCancellation:true,
+          noiseSuppression:true,
+          autoGainControl:true,
+          channelCount:1,
+          sampleRate:SR
+        }
+      });
+    } catch(e){
+      vlog('err','Mic access denied: '+e.message);
+      stopVoice(true);
+      isStarting = false;
+      $('voiceBtn').disabled = false;
+      return;
+    }
+
+    // Abort cleanly if user stopped while awaiting permission.
+    if(!audioCtx){
+      try{ stream.getTracks().forEach(t=>t.stop()); }catch(e){}
+      stream = null;
+      isStarting = false;
+      $('voiceBtn').disabled = false;
+      return;
+    }
+
+    source = audioCtx.createMediaStreamSource(stream);
+
+    // Collect mic PCM via ScriptProcessor routed through a zero-gain node
+    // so onaudioprocess fires without feeding mic audio back to speakers.
+    processor = audioCtx.createScriptProcessor(4096,1,1);
+    silentGain = audioCtx.createGain();
+    silentGain.gain.value = 0;
+    processor.onaudioprocess = (e)=>{
+      if(!ws || ws.readyState!==WebSocket.OPEN) return;
+      const f32 = e.inputBuffer.getChannelData(0);
+      const s16 = new Int16Array(f32.length);
+      for(let i=0;i<f32.length;i++){
+        const v = Math.max(-1, Math.min(1, f32[i]));
+        s16[i] = v < 0 ? v * 0x8000 : v * 0x7FFF;
+      }
+      ws.send(s16.buffer);
+      txChunks++;
+      updateStats();
+    };
+    source.connect(processor);
+    processor.connect(silentGain);
+    silentGain.connect(audioCtx.destination);
+
+    const params = new URLSearchParams();
+    const activeNiche = getActiveNiche().id;
+    const activeLanguage = getActiveLanguage();
+    const activeBusiness = getActiveBusinessName();
+    const selectedSpeaker = $('voiceSpeaker').value;
+    const selectedPace = $('voicePace').value;
+    if(activeNiche) params.set('niche', activeNiche);
+    if(activeLanguage) params.set('language', activeLanguage);
+    if(activeBusiness) params.set('business_name', activeBusiness);
+    if(selectedSpeaker) params.set('speaker', selectedSpeaker);
+    if(selectedPace) params.set('pace', selectedPace);
+    const qs = params.toString();
+    const wsUrl = `${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws/voice${qs ? '?' + qs : ''}`;
+    ws = new WebSocket(wsUrl);
+    ws.binaryType = 'arraybuffer'; // MUST be set before onmessage
+
+    ws.onopen = ()=>{
+      isStarting = false;
+      isVoiceActive = true;
+      nextPlayTime = audioCtx ? audioCtx.currentTime : 0;
+      $('voiceBtn').disabled = false;
+      $('voiceBtn').classList.add('active');
+      $('voiceBtn').textContent = '⏹ Stop mic test';
+      vlog('sys', `Connected (${wsUrl}). Waiting for agent greeting…`);
+      updateStats();
+    };
+    ws.onmessage = (ev)=>{
+      if(typeof ev.data === 'string'){
+        let m;
+        try { m = JSON.parse(ev.data); }
+        catch(e){ vlog('err', 'Invalid JSON from WS: ' + ev.data); return; }
+        if(m.type === 'transcript') vlog('me', 'User: ' + (m.text || ''));
+        else if(m.type === 'bot_say') vlog('bot', 'Agent: ' + (m.text || ''));
+        else if(m.type === 'clear_audio'){ clearQueuedAudio(); }
+        else if(m.type === 'lead') vlog('lead', 'Lead captured: ' + JSON.stringify(m.lead));
+        else if(m.type === 'end') vlog('sys', 'Session ended by server');
+        else if(m.type === 'error') vlog('err', 'Server error: ' + (m.message || 'voice error'));
+        else vlog('sys', 'WS event: ' + JSON.stringify(m));
+      } else if(ev.data instanceof ArrayBuffer){
+        rxBytes += ev.data.byteLength;
+        updateStats();
+        try {
+          playPcmChunk(ev.data);
+        } catch(e){
+          vlog('err', 'Audio playback error: ' + e.message);
+        }
+      } else {
+        vlog('err', 'Unexpected WS binary type: ' + Object.prototype.toString.call(ev.data));
+      }
+    };
+    ws.onclose = (ev)=>{
+      vlog('sys', `WebSocket closed (code=${ev.code}, clean=${ev.wasClean}${ev.reason ? ', reason='+ev.reason : ''})`);
+      stopVoice(true);
+    };
+    ws.onerror = ()=>{
+      vlog('err', `WebSocket error (readyState=${ws ? ws.readyState : 'null'}, url=${wsUrl})`);
+    };
+  }
+
+  function stopVoice(silent){
+    isStarting = false;
+    isVoiceActive = false;
+    $('voiceBtn').disabled = false;
+    $('voiceBtn').classList.remove('active');
+    $('voiceBtn').textContent = '🎤 Start mic test';
+    clearQueuedAudio();
+    const socket = ws; ws = null;
+    if(socket){
+      socket.onclose = null;
+      socket.onerror = null;
+      try{
+        if(socket.readyState === WebSocket.OPEN){
+          socket.send(JSON.stringify({type:'end'}));
+        }
+        socket.close();
+      }catch(e){}
+    }
+    try{ if(processor) processor.disconnect(); }catch(e){}
+    try{ if(silentGain) silentGain.disconnect(); }catch(e){}
+    try{ if(source) source.disconnect(); }catch(e){}
+    try{ if(stream) stream.getTracks().forEach(t=>t.stop()); }catch(e){}
+    const ctx = audioCtx; audioCtx = null;
+    if(ctx){
+      ctx.onstatechange = null;
+      try{ ctx.close(); }catch(e){}
+    }
+    processor = silentGain = source = stream = null;
+    oddByte = null;
+    nextPlayTime = 0;
+    updateStats();
+    if(!silent) vlog('sys','Stopped.');
+  }
+
+  $('nicheSelect').addEventListener('change', ()=>{
+    const niche = getActiveNiche();
+    if(isVoiceActive || isStarting){
+      stopVoice(true);
+      vlog('sys', `Switched niche to ${niche.label} — stopped active voice session cleanly.`);
+    }
+    $('businessNameInput').value = niche.default_business_name || '';
+    chatHistory = [];
+    $('leadBox').style.display = 'none';
+    $('leadBox').textContent = '';
+    logLine($('log'), 'sys', `Switched to ${getActiveBusinessName()} (${niche.label} · ${getActiveLanguageLabel()}) — started fresh chat session.`);
+    updateActiveBadge();
+    renderVoiceSummary();
+  });
+
+  $('languageSelect').addEventListener('change', ()=>{
+    const niche = getActiveNiche();
+    const langLabel = getActiveLanguageLabel();
+    if(isVoiceActive || isStarting){
+      stopVoice(true);
+      vlog('sys', `Switched language to ${langLabel} — stopped active voice session cleanly.`);
+    }
+    chatHistory = [];
+    $('leadBox').style.display = 'none';
+    $('leadBox').textContent = '';
+    logLine($('log'), 'sys', `Switched language to ${langLabel} for ${getActiveBusinessName()} (${niche.label}) — started fresh chat session.`);
+    updateActiveBadge();
+    renderVoiceSummary();
+  });
+
+  $('businessNameInput').addEventListener('input', ()=>{
+    updateActiveBadge();
+  });
+
+  $('voiceBtn').onclick=()=>{ (isVoiceActive || isStarting) ? stopVoice() : startVoice(); };
+  for(const id of ['voiceSpeaker','voicePace']){
+    $(id).addEventListener('change', ()=>{
+      voiceControlsTouched = true;
+      renderVoiceSummary();
+      if(isVoiceActive || isStarting){
+        vlog('sys', `Next session will use ${$('voiceSpeaker').value} @ ${$('voicePace').value}x — stop and restart mic test to apply.`);
+      }
+    });
+  }
+  updateStats();
+</script>
+</body>
+</html>
