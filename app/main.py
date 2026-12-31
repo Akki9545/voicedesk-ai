@@ -83,6 +83,22 @@ _STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 _WEBHOOK_RECEIVER_LOGS: deque[dict[str, Any]] = deque(maxlen=10)
 
 
+def _cap_receiver_payload(payload: Any, *, body_bytes: bytes) -> Any:
+    """Cap stored test-receiver payload preview size to bound memory usage."""
+    max_chars = security.TEST_RECEIVER_MAX_PREVIEW_CHARS
+    try:
+        serialized = json.dumps(payload, ensure_ascii=False)
+    except (TypeError, ValueError):
+        serialized = str(payload)
+    if len(serialized) <= max_chars:
+        return payload
+    return {
+        "truncated": True,
+        "original_bytes": len(body_bytes),
+        "preview": serialized[:max_chars],
+    }
+
+
 def _receiver_log_entry(
     payload: Any,
     *,
@@ -100,8 +116,8 @@ def _receiver_log_entry(
         "received_at": db.utc_now_iso(),
         "signature_present": bool(provided_signature),
         "signature_valid": sig_valid,
-        "content_type": content_type,
-        "payload": payload,
+        "content_type": (content_type or "")[:128],
+        "payload": _cap_receiver_payload(payload, body_bytes=body_bytes),
     }
     _WEBHOOK_RECEIVER_LOGS.appendleft(entry)
     return entry
@@ -433,15 +449,21 @@ async def security_headers_middleware(request: Request, call_next):
 # rejected (cookie is SameSite=Lax, this is defense-in-depth).
 # ---------------------------------------------------------------------------
 def _server_origin(request: Request) -> str:
-    """This request's effective origin, honoring the HTTPS proxy header."""
-    host = (request.headers.get("host") or "").strip()
-    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").strip().lower()
-    scheme = "https" if forwarded_proto == "https" else request.url.scheme
+    """Canonical origin of this deployment; never trusts ``X-Forwarded-Host``."""
+    canonical = widget.canonical_public_base_url()
+    if canonical:
+        return canonical
+    host = widget.validate_host_header(request.headers.get("host"))
+    if not host:
+        return ""
+    scheme = "https" if _request_is_http_secure(request) else request.url.scheme
     return f"{scheme}://{host}".rstrip("/")
 
 
 def _request_is_http_secure(request: Request) -> bool:
-    """True when the request arrived over TLS (direct or via proxy)."""
+    """True when the request arrived over TLS or production guarantees HTTPS."""
+    if widget.is_production_https():
+        return True
     if request.url.scheme == "https":
         return True
     return (request.headers.get("x-forwarded-proto") or "").strip().lower() == "https"
@@ -497,12 +519,10 @@ async def _ws_reject_close(websocket: WebSocket, reason: str) -> None:
         pass
 
 
-def _client_ip(request: Request) -> str:
-    """Best-effort client IP, honoring a single trusted proxy hop."""
-    fwd = (request.headers.get("x-forwarded-for") or "").strip()
-    if fwd:
-        return fwd.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+def _client_ip(connection: Request | WebSocket) -> str:
+    """Unspoofable client IP via the single shared helper in ``app.security``."""
+    fallback = connection.client.host if connection.client else None
+    return widget.client_ip_from_headers(connection.headers, fallback_host=fallback)
 
 
 def _cookie_secure(request: Request) -> bool:
@@ -1030,14 +1050,26 @@ async def ws_voice(websocket: WebSocket) -> None:
     API-credit draining.
     """
     # --- Origin validation ---------------------------------------------------
-    host = (websocket.headers.get("host") or "").strip().rstrip("/")
+    canonical_origin = widget.canonical_public_base_url()
+    if canonical_origin:
+        parsed_canon = urlparse(canonical_origin)
+        host = parsed_canon.netloc
+        canon_secure = parsed_canon.scheme == "https" or widget.is_production_https()
+        ws_scheme = "wss" if canon_secure else "ws"
+    else:
+        host = widget.validate_host_header(websocket.headers.get("host"))
+        forwarded_proto = (websocket.headers.get("x-forwarded-proto") or "").strip().lower()
+        is_secure = (
+            widget.is_production_https()
+            or forwarded_proto == "https"
+            or websocket.url.scheme == "https"
+        )
+        ws_scheme = "wss" if is_secure else "ws"
     origin = (websocket.headers.get("origin") or "").strip().rstrip("/")
-    forwarded_proto = (websocket.headers.get("x-forwarded-proto") or "").strip().lower()
-    ws_scheme = "wss" if (forwarded_proto == "https" or websocket.url.scheme == "https") else "ws"
-    server_ws_origin = f"{ws_scheme}://{host}"
+    server_ws_origin = f"{ws_scheme}://{host}" if host else ""
     origin_ok = (
         not origin
-        or origin == server_ws_origin
+        or (bool(server_ws_origin) and origin == server_ws_origin)
         or origin in _cors_origins
     )
     user = _session_user(websocket)
@@ -1508,44 +1540,86 @@ async def api_widget_token(req: WidgetTokenRequest, request: Request) -> JSONRes
         logger.warning("Widget token rejected: all lines busy ({} live)", security.widget_live_session_count())
         return _widget_error(503, "All AI lines busy, please try again in a minute")
 
-    # Optional Cloudflare Turnstile (server-side verification).
+    # Resolve canonical host/scheme upfront so spoofed X-Forwarded-Host is never
+    # trusted and invalid Host headers fail before consuming quota/rate limits.
+    canonical_origin = widget.canonical_public_base_url()
+    if canonical_origin:
+        parsed_canon = urlparse(canonical_origin)
+        ws_host = parsed_canon.netloc
+        ws_secure = parsed_canon.scheme == "https" or _request_is_http_secure(request)
+    else:
+        ws_host = widget.validate_host_header(request.headers.get("host"))
+        if not ws_host:
+            return _widget_error(400, "invalid host header")
+        ws_secure = _request_is_http_secure(request)
+
+    # Optional Cloudflare Turnstile (async non-blocking server-side verification).
     if s.widget_turnstile_enabled:
-        good, detail = security.verify_turnstile(
+        good, detail = await security.verify_turnstile(
             req.turnstile_token or "", client_ip=client_ip, secret=s.turnstile_secret_key
         )
         if not good:
             return _widget_error(400, detail)
 
+    # Re-fetch client state after async Turnstile await and atomically reserve
+    # remaining monthly voice seconds so parallel calls cannot overrun quota.
+    reserved_client_slug: str | None = None
+    if client_row is not None:
+        client_row = _lookup_active_client(client_slug)
+        if client_row is None:
+            return _widget_error(403, "widget paused or unavailable")
+        effective_mode, quota_exceeded, remaining_secs = widget.get_client_voice_quota(client_row)
+        if quota_exceeded:
+            return _widget_error(403, widget.VOICE_QUOTA_EXCEEDED_MSG)
+        if effective_mode == "chat":
+            return _widget_error(403, "voice mode is disabled for this client")
+        configured_max = min(max(1, int(client_row.get("max_seconds") or 60)), 90)
+        raw_limit = client_row.get("monthly_voice_limit_mins")
+        limit_mins = 150 if raw_limit is None else max(0, int(raw_limit))
+        limit_secs = limit_mins * 60
+        cur_month = db.current_usage_month()
+        usage_month = str(client_row.get("usage_month") or "").strip()
+        used_secs = max(0, int(client_row.get("voice_seconds_used") or 0)) if usage_month == cur_month else 0
+        reserved_client_slug = client_row["slug"]
+        token = widget.issue_widget_token(
+            client_ip=client_ip,
+            origin=bound_origin,
+            client_id=reserved_client_slug,
+        )
+        res_ok, granted_secs = security.widget_try_reserve_voice_seconds(
+            reserved_client_slug,
+            token,
+            used_seconds=used_secs,
+            limit_seconds=limit_secs,
+            requested_seconds=configured_max,
+            ttl_sec=widget.WIDGET_TOKEN_TTL_SEC,
+        )
+        if not res_ok:
+            security.widget_revoke_token(token)
+            return _widget_error(403, widget.VOICE_QUOTA_EXCEEDED_MSG)
+        max_seconds = granted_secs if remaining_secs is None else min(granted_secs, max(1, remaining_secs))
+    else:
+        max_seconds = min(int(s.widget_max_seconds or 90), 90)
+        token = widget.issue_widget_token(
+            client_ip=client_ip,
+            origin=bound_origin,
+            client_id=None,
+        )
+
     # Per-IP quota (hourly + daily), recorded only on the successful path.
     ok, reason = security.widget_record_session(client_ip)
     if not ok:
+        if reserved_client_slug is not None:
+            security.widget_release_voice_reservation(reserved_client_slug, token)
+        security.widget_revoke_token(token)
         logger.warning("Widget token rate-limited ip={} reason={}", client_ip, reason)
         return _widget_error(429, "Too many AI calls from this network. Please try again later.")
 
-    if client_row is not None:
-        max_seconds = min(max(1, int(client_row.get("max_seconds") or 60)), 90)
-    else:
-        max_seconds = min(int(s.widget_max_seconds or 90), 90)
-    token = widget.issue_widget_token(
-        client_ip=client_ip,
-        origin=bound_origin,
-        client_id=client_row["slug"] if client_row is not None else None,
-    )
-
-    # The ws_url is built from the request host (preferring X-Forwarded-Host)
-    # so the widget UI connects back to this same deployment (wss over TLS).
-    fwd_host = (request.headers.get("x-forwarded-host") or "").strip()
-    host = (
-        fwd_host.split(",")[0].strip().rstrip("/")
-        if fwd_host
-        else (request.headers.get("host") or "").strip().rstrip("/")
-    )
-    secure = _request_is_http_secure(request)
     ws_url = widget.build_widget_ws_url(
-        host,
-        secure=secure,
+        ws_host,
+        secure=ws_secure,
         token=token,
-        client_id=client_row["slug"] if client_row is not None else None,
+        client_id=reserved_client_slug,
     )
 
     payload = widget.widget_token_response_payload(
@@ -1679,11 +1753,11 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
     resolved_business = (
         client_row["business_name"]
         if client_row is not None
-        else resolve_business_name(resolved_niche, req.business_name)
+        else resolve_business_name(resolved_niche)
     )
 
     if session is None and s.widget_turnstile_enabled:
-        good, detail = security.verify_turnstile(
+        good, detail = await security.verify_turnstile(
             req.turnstile_token or "", client_ip=client_ip, secret=s.turnstile_secret_key
         )
         if not good:
@@ -1906,7 +1980,7 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
     close code ``1008`` (policy violation) before any pipeline is started.
     """
     token = (websocket.query_params.get("token") or "").strip()
-    client_ip = widget.client_ip_from_headers(websocket.headers)
+    client_ip = _client_ip(websocket)
     ws_origin = widget.normalize_origin(websocket.headers.get("origin"))
 
     raw_client = (
@@ -1923,13 +1997,16 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
 
     client_row: dict[str, Any] | None = None
     client_allowed: set[str] | None = None
+    exclude_res_id = token if (tok_client_id and tok_client_id == effective_client_slug) else None
     if effective_client_slug:
         client_row = _lookup_active_client(effective_client_slug)
         if client_row is None:
             await websocket.accept()
             await _ws_reject_close(websocket, "client widget paused or unavailable")
             return
-        effective_mode, quota_exceeded = widget.get_effective_client_mode(client_row)
+        effective_mode, quota_exceeded = widget.get_effective_client_mode(
+            client_row, exclude_reservation_id=exclude_res_id
+        )
         if quota_exceeded:
             await websocket.accept()
             await _ws_reject_close(websocket, widget.VOICE_QUOTA_EXCEEDED_MSG)
@@ -1976,10 +2053,43 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
         await _ws_reject_close(websocket, f"invalid widget token ({tok_reason})")
         return
 
+    # Atomically promote/reserve remaining monthly voice seconds for the live call
+    # before opening the pipeline so concurrent calls cannot exceed quota.
+    reservation_client_slug: str | None = None
+    granted_cap_sec: int | None = None
+    if client_row is not None:
+        fresh_client = _lookup_active_client(client_row["slug"])
+        if fresh_client is None:
+            security.widget_release_voice_reservation(client_row["slug"], token)
+            await _ws_reject_close(websocket, "client widget paused or unavailable")
+            return
+        client_row = fresh_client
+        configured_max = min(max(1, int(client_row.get("max_seconds") or 60)), 90)
+        raw_limit = client_row.get("monthly_voice_limit_mins")
+        limit_mins = 150 if raw_limit is None else max(0, int(raw_limit))
+        limit_secs = limit_mins * 60
+        cur_month = db.current_usage_month()
+        usage_month = str(client_row.get("usage_month") or "").strip()
+        used_secs = max(0, int(client_row.get("voice_seconds_used") or 0)) if usage_month == cur_month else 0
+        res_ok, granted_cap_sec = security.widget_try_reserve_voice_seconds(
+            client_row["slug"],
+            token,
+            used_seconds=used_secs,
+            limit_seconds=limit_secs,
+            requested_seconds=configured_max,
+            ttl_sec=None,
+        )
+        if not res_ok:
+            await _ws_reject_close(websocket, widget.VOICE_QUOTA_EXCEEDED_MSG)
+            return
+        reservation_client_slug = client_row["slug"]
+
     # Binding concurrency gate: a live line is required to open the pipeline.
     # The single-use token has already been consumed, so only its original
     # holder can reach here.
     if not security.widget_acquire_session():
+        if reservation_client_slug is not None:
+            security.widget_release_voice_reservation(reservation_client_slug, token)
         logger.warning("Widget WS rejected: all AI lines busy ({} live)", security.widget_live_session_count())
         await _ws_reject_close(websocket, "all AI lines busy, try again in a minute")
         return
@@ -1991,6 +2101,8 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
     if not s.llm_key_available:
         missing.append("GEMINI_API_KEY" if s.llm_provider == "gemini" else "OPENAI_API_KEY")
     if missing:
+        if reservation_client_slug is not None:
+            security.widget_release_voice_reservation(reservation_client_slug, token)
         security.widget_release_session()
         await websocket.send_json(
             {"type": "error", "message": "AI is not configured. " + ", ".join(missing), "missing": missing}
@@ -2005,7 +2117,11 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
         raw_niche = client_row["niche"]
         raw_business = client_row["business_name"]
         raw_language = raw_language or client_row["default_language"]
-        cap_sec = min(max(1, int(client_row.get("max_seconds") or 60)), 90)
+        cap_sec = (
+            granted_cap_sec
+            if granted_cap_sec is not None
+            else min(max(1, int(client_row.get("max_seconds") or 60)), 90)
+        )
         custom_prompt = (client_row.get("system_prompt") or "").strip() or None
         live_data = (client_row.get("live_knowledge") or "").strip() or None
         client_id_val: str | None = client_row["slug"]
@@ -2020,6 +2136,8 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
         niche = get_niche(raw_niche)
         resolved_language = normalize_language(raw_language)
     except ValueError as exc:
+        if reservation_client_slug is not None:
+            security.widget_release_voice_reservation(reservation_client_slug, token)
         security.widget_release_session()
         await websocket.send_json({"type": "error", "message": str(exc)})
         await websocket.close()
@@ -2079,6 +2197,8 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
                     client_id_val,
                     elapsed_sec,
                 )
+        if reservation_client_slug is not None:
+            security.widget_release_voice_reservation(reservation_client_slug, token)
         if runner is not None:
             await stop_voice_session(runner)
         if call_id:
@@ -2319,14 +2439,52 @@ async def api_test_webhook(request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/webhook/test-receiver")
-async def api_webhook_test_receiver(request: Request) -> dict[str, Any]:
+async def api_webhook_test_receiver(request: Request) -> JSONResponse:
     """Built-in local echo endpoint for verifying end-to-end webhook sync.
 
     Public *on purpose* (the CRM "test receiver" toggle points the outbound
     webhook at this URL on the same deployment and the delivery happens
-    in-process), but every other dashboard API stays auth-protected.
+    in-process), but hardened with a per-IP rate limit, strict 64 KB body cap
+    enforced before buffering, and capped preview storage in logs.
     """
-    raw_body = await request.body()
+    rl_key = f"test-receiver:{_client_ip(request)}"
+    limited, wait = security.rate_limited(
+        rl_key,
+        security.TEST_RECEIVER_RATE_MAX_ATTEMPTS,
+        security.TEST_RECEIVER_RATE_WINDOW_SEC,
+    )
+    if limited:
+        return JSONResponse(
+            status_code=429,
+            content={"ok": False, "error": f"Rate limited. Retry after ~{max(1, int(wait))}s."},
+        )
+
+    max_bytes = security.TEST_RECEIVER_MAX_BODY_BYTES
+    content_length_raw = (request.headers.get("content-length") or "").strip()
+    if content_length_raw:
+        try:
+            if int(content_length_raw) > max_bytes:
+                return JSONResponse(
+                    status_code=413,
+                    content={"ok": False, "error": "Request body too large (max 64 KB)."},
+                )
+        except ValueError:
+            pass
+
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            return JSONResponse(
+                status_code=413,
+                content={"ok": False, "error": "Request body too large (max 64 KB)."},
+            )
+        chunks.append(chunk)
+    raw_body = b"".join(chunks)
+
     try:
         payload: Any = json.loads(raw_body.decode("utf-8")) if raw_body else {}
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -2348,7 +2506,7 @@ async def api_webhook_test_receiver(request: Request) -> dict[str, Any]:
         entry["signature_present"],
         entry["signature_valid"],
     )
-    return {"received": True, "ok": True}
+    return JSONResponse(status_code=200, content={"received": True, "ok": True})
 
 
 @app.get("/api/webhook/test-receiver/logs")
@@ -3644,7 +3802,7 @@ def _format_live_knowledge(payload: dict[str, Any]) -> str:
 async def api_client_sync_data(slug: str, request: Request) -> JSONResponse:
     """Accept a live business-data payload from the client website /admin.
 
-    Auth: server-to-server via ``X-VoiceDesk-Key`` OR a valid admin session.
+    Auth: server-to-server via a valid per-client ``X-VoiceDesk-Key`` only.
     Enforces a strict 20 KB JSON body cap. Formats the payload into compact
     ``live_knowledge`` (never touching the base ``system_prompt``).
     """
@@ -3656,9 +3814,7 @@ async def api_client_sync_data(slug: str, request: Request) -> JSONResponse:
         raise HTTPException(status_code=403, detail="Client integration is disabled")
 
     header_key = request.headers.get(INTEGRATION_KEY_HEADER)
-    has_admin_session = bool(_session_user(request))
-    key_ok = verify_client_integration_key(norm, header_key) if header_key else False
-    if not (key_ok or has_admin_session):
+    if not header_key or not verify_client_integration_key(norm, header_key):
         raise HTTPException(status_code=401, detail="Invalid or missing integration key")
 
     raw_body = await request.body()

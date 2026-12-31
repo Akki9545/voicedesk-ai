@@ -26,6 +26,8 @@ dashboard APIs, or the Sarvam inbound webhook.
 
 from __future__ import annotations
 
+import ipaddress
+import os
 import re
 from typing import Any
 from urllib.parse import urlencode, urlparse
@@ -153,14 +155,21 @@ def sanitize_notify_phone(raw: str | None) -> str:
     return digits
 
 
-def get_effective_client_mode(client: dict[str, Any]) -> tuple[str, bool]:
-    """Return ``(effective_mode, quota_exceeded)`` for a client record.
+def get_client_voice_quota(
+    client: dict[str, Any],
+    *,
+    exclude_reservation_id: str | None = None,
+) -> tuple[str, bool, int | None]:
+    """Return ``(effective_mode, quota_exceeded, remaining_seconds)`` for a client.
 
-    * ``monthly_voice_limit_mins == 0`` means unlimited voice usage.
-    * When ``usage_month`` differs from the current UTC ``YYYY-MM``, used
-      seconds are treated as ``0`` (automatic month rollover).
-    * When ``monthly_voice_limit_mins > 0`` and
-      ``voice_seconds_used >= monthly_voice_limit_mins * 60``:
+    * ``monthly_voice_limit_mins == 0`` means unlimited voice usage
+      (``remaining_seconds`` is ``None``).
+    * When ``usage_month`` differs from the current UTC ``YYYY-MM``, persisted
+      used seconds are treated as ``0`` (automatic month rollover).
+    * Accounts for both persisted ``voice_seconds_used`` and active/pending
+      in-flight voice reservations (excluding ``exclude_reservation_id`` when
+      re-checking a token's own reservation).
+    * When ``monthly_voice_limit_mins > 0`` and ``remaining_seconds <= 0``:
       - ``quota_exceeded`` is ``True``.
       - Configured ``mode == 'both'`` degrades ``effective_mode`` to ``'chat'``.
       - Configured ``mode == 'voice'`` stays ``'voice'`` (new voice sessions are
@@ -176,11 +185,32 @@ def get_effective_client_mode(client: dict[str, Any]) -> tuple[str, bool]:
     cur_month = db.current_usage_month()
     usage_month = str(client.get("usage_month") or "").strip()
     used_secs = max(0, int(client.get("voice_seconds_used") or 0)) if usage_month == cur_month else 0
+    in_flight_secs = security.widget_in_flight_voice_seconds(
+        client.get("slug"), exclude_id=exclude_reservation_id
+    )
+    effective_used = used_secs + in_flight_secs
 
-    quota_exceeded = limit_mins > 0 and used_secs >= limit_mins * 60
+    if limit_mins == 0:
+        return configured_mode, False, None
+
+    limit_secs = limit_mins * 60
+    remaining = max(0, limit_secs - effective_used)
+    quota_exceeded = remaining <= 0
     if quota_exceeded and configured_mode == "both":
-        return "chat", True
-    return configured_mode, quota_exceeded
+        return "chat", True, 0
+    return configured_mode, quota_exceeded, remaining
+
+
+def get_effective_client_mode(
+    client: dict[str, Any],
+    *,
+    exclude_reservation_id: str | None = None,
+) -> tuple[str, bool]:
+    """Return ``(effective_mode, quota_exceeded)`` for a client record."""
+    effective_mode, quota_exceeded, _remaining = get_client_voice_quota(
+        client, exclude_reservation_id=exclude_reservation_id
+    )
+    return effective_mode, quota_exceeded
 
 
 def sanitize_origin(raw: str | None) -> str:
@@ -337,90 +367,166 @@ def _host_bare_name(host: str) -> str:
     return host.rsplit(":", 1)[0] if ":" in host else host
 
 
+def is_production_https() -> bool:
+    """True when deployment config guarantees HTTPS in production.
+
+    Returns ``True`` whenever ``PUBLIC_BASE_URL`` starts with ``https://``,
+    ``RAILWAY_PUBLIC_DOMAIN`` is set, or ``ENVIRONMENT=production`` — so a
+    spoofed ``X-Forwarded-Proto: http`` header can never downgrade cookie
+    ``Secure`` flags or origin schemes in production.
+    """
+    pub = normalize_origin(get_settings().public_base_url).lower()
+    if pub.startswith("https://"):
+        return True
+    if (os.environ.get("RAILWAY_PUBLIC_DOMAIN") or "").strip():
+        return True
+    return (os.environ.get("ENVIRONMENT") or "").strip().lower() == "production"
+
+
+def validate_host_header(raw_host: str | None) -> str:
+    """Strictly validate a ``Host`` header (no ``@``, spaces, slashes, or invalid chars)."""
+    if raw_host is None:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_host):
+        return ""
+    val = raw_host.strip()
+    if not val or _UNSAFE_ORIGIN_CHARS_RE.search(val):
+        return ""
+    if any(ch in val for ch in ("@", "/", "?", "#", ",")):
+        return ""
+    parsed = urlparse(f"http://{val}")
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+        or parsed.path
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
+    ):
+        return ""
+    try:
+        port = parsed.port
+    except ValueError:
+        return ""
+    if port is not None and not (1 <= port <= 65535):
+        return ""
+    hostname = (parsed.hostname or "").lower()
+    if not hostname or len(hostname) > 253:
+        return ""
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        labels = hostname.split(".")
+        if not all(_HOSTNAME_LABEL_RE.match(lbl) for lbl in labels):
+            return ""
+    return val
+
+
+def canonical_public_base_url() -> str:
+    """Return canonical origin from ``PUBLIC_BASE_URL`` or ``https://{RAILWAY_PUBLIC_DOMAIN}``.
+
+    Returns ``""`` when neither environment variable provides a valid origin.
+    """
+    pub = normalize_origin(get_settings().public_base_url)
+    if pub:
+        parsed = urlparse(pub)
+        scheme = (parsed.scheme or "").lower()
+        if (
+            scheme in {"http", "https"}
+            and parsed.netloc
+            and parsed.username is None
+            and parsed.password is None
+            and not parsed.path
+            and not parsed.query
+            and not parsed.fragment
+        ):
+            host_ok = validate_host_header(parsed.netloc)
+            if host_ok:
+                return f"{scheme}://{host_ok}"
+
+    railway_raw = (os.environ.get("RAILWAY_PUBLIC_DOMAIN") or "").strip().rstrip("/")
+    if railway_raw:
+        if railway_raw.lower().startswith(("https://", "http://")):
+            parsed = urlparse(railway_raw)
+            host_ok = (
+                validate_host_header(parsed.netloc)
+                if parsed.netloc
+                and parsed.username is None
+                and parsed.password is None
+                and not parsed.path
+                and not parsed.query
+                and not parsed.fragment
+                else ""
+            )
+            if host_ok:
+                return f"https://{host_ok}"
+        else:
+            host_ok = validate_host_header(railway_raw)
+            if host_ok:
+                return f"https://{host_ok}"
+    return ""
+
+
 def widget_public_root(request_headers: Any) -> str:
     """The public origin the served ``/widget.js`` embed must call back into.
 
-    Resolution order (first usable source, never a loopback/localhost host):
+    Resolution order (first usable source, never a loopback host and never
+    an untrusted ``X-Forwarded-Host``):
 
-      1. ``Settings.public_base_url`` (``PUBLIC_BASE_URL``) when set — the
-         deployment's canonical public origin;
-      2. the request's ``X-Forwarded-Host`` first entry (trusted-proxy
-         deployments) or, failing that, the plain ``Host`` header;
-      3. the scheme: forced ``https`` for any non-localhost host (the embed
-         is always served to public sites), unless ``X-Forwarded-Proto`` is
-         explicitly ``http``.
-
-    If every source is empty or resolves to a forbidden loopback host,
-    ``""`` is returned: the client script then derives the origin from the
-    ``<script>`` tag URL itself instead of hardcoding a dead loopback
-    address (the live ``127.0.0.1:8000 ERR_CONNECTION_REFUSED`` bug).
+      1. ``PUBLIC_BASE_URL`` when set;
+      2. ``https://{RAILWAY_PUBLIC_DOMAIN}`` when auto-injected by Railway;
+      3. the strictly validated plain ``Host`` header;
+      4. scheme: forced ``https`` in production or for non-localhost hosts
+         unless ``X-Forwarded-Proto`` is explicitly ``http`` (dev/test only).
     """
-    s = get_settings()
-    candidate = normalize_origin(s.public_base_url)
+    candidate = canonical_public_base_url()
     if candidate:
         bare = _host_bare_name(candidate.split("://", 1)[-1])
         if bare.lower() not in _FORBIDDEN_WIDGET_HOSTS:
             return candidate
 
-    # Public host: the front proxy's X-Forwarded-Host (first entry) wins over
-    # the raw Host, which may be the backend container's loopback address.
-    host = ""
-    fwd_host = (request_headers.get("x-forwarded-host") or "").strip()
-    if fwd_host:
-        host = fwd_host.split(",")[0].strip()
-    if not host:
-        host = (request_headers.get("host") or "").strip()
+    host = validate_host_header(request_headers.get("host"))
     if not host:
         return ""
     bare = _host_bare_name(host)
     if bare.lower() in _FORBIDDEN_WIDGET_HOSTS:
-        # A local dev/loopback Host must not leak into the embed script;
-        # fall through so the client derives the origin from the script URL.
         return ""
     fwd_proto = (request_headers.get("x-forwarded-proto") or "").strip().lower()
-    # Force https for non-localhost hosts; honor an explicit http override.
-    scheme = "http" if fwd_proto == "http" else "https"
+    scheme = "https" if (is_production_https() or fwd_proto != "http") else "http"
     return f"{scheme}://{host}"
 
 
 def request_self_origins(headers: Any, *, url_scheme: str = "http") -> set[str]:
     """HTTP(S) origins identifying *this* deployment for same-origin iframe calls.
 
-    Honors ``X-Forwarded-Proto``, ``X-Forwarded-Host`` (first entry), ``Host``,
-    and ``PUBLIC_BASE_URL`` when set. Always emits ``http://`` or ``https://``
-    (never ``ws://``/``wss://``), because browsers send HTTP(S) schemes in
-    ``Origin`` headers even for WebSocket handshakes (RFC 6455).
+    Prefers canonical ``PUBLIC_BASE_URL`` / ``RAILWAY_PUBLIC_DOMAIN`` and never
+    trusts an arbitrary ``X-Forwarded-Host``. Always emits ``http://`` or
+    ``https://`` (never ``ws://``/``wss://``), per RFC 6455.
     """
-    out: set[str] = set()
+    canonical = canonical_public_base_url()
+    if canonical:
+        return {canonical.lower()}
+
+    host = validate_host_header(headers.get("host"))
+    if not host:
+        return set()
     forwarded_proto = (headers.get("x-forwarded-proto") or "").strip().lower()
-    is_secure = forwarded_proto == "https" or (url_scheme or "").lower() in {"https", "wss"}
+    is_secure = (
+        is_production_https()
+        or forwarded_proto == "https"
+        or (url_scheme or "").lower() in {"https", "wss"}
+    )
     http_scheme = "https" if is_secure else "http"
-
-    fwd_host = (headers.get("x-forwarded-host") or "").strip()
-    if fwd_host:
-        first_fwd = fwd_host.split(",")[0].strip().rstrip("/")
-        if first_fwd:
-            out.add(f"{http_scheme}://{first_fwd}".lower())
-
-    host = (headers.get("host") or "").strip().rstrip("/")
-    if host:
-        out.add(f"{http_scheme}://{host}".lower())
-
-    pub = normalize_origin(get_settings().public_base_url)
-    if pub:
-        out.add(pub.lower())
-    return out
+    return {f"{http_scheme}://{host}".lower()}
 
 
 # ---------------------------------------------------------------------------
-# Client IP (shared with main._client_ip behaviour)
+# Client IP (single shared hardened helper in app.security)
 # ---------------------------------------------------------------------------
-def client_ip_from_headers(headers: Any) -> str:
-    """Best-effort client IP from a Request/Websocket headers mapping."""
-    fwd = (headers.get("x-forwarded-for") or "").strip()
-    if fwd:
-        return fwd.split(",")[0].strip()
-    return "unknown"
+def client_ip_from_headers(headers: Any, fallback_host: str | None = None) -> str:
+    """Best-effort unspoofable client IP via :func:`app.security.extract_client_ip`."""
+    return security.extract_client_ip(headers, fallback_host=fallback_host)
 
 
 # ---------------------------------------------------------------------------
@@ -478,7 +584,7 @@ def widget_token_response_payload(
     max_seconds: int,
 ) -> dict[str, Any]:
     s = get_settings()
-    warn_at = max(5, max_seconds - 12)
+    warn_at = min(max_seconds, max(5, max_seconds - 12))
     return {
         "ok": True,
         "token": token,
@@ -586,16 +692,22 @@ def build_client_embed_snippet(server_origin: str, slug: str) -> str:
 def ws_server_origin(websocket: WebSocket) -> str:
     """Effective HTTP(S) origin of this server for WebSocket ``Origin`` checks.
 
-    Per RFC 6455, browsers always send ``http://`` or ``https://`` (never
-    ``ws://``/``wss://``) in the WebSocket handshake ``Origin`` header.
+    Prefers canonical ``PUBLIC_BASE_URL`` / ``RAILWAY_PUBLIC_DOMAIN`` and never
+    trusts an arbitrary ``X-Forwarded-Host``. Per RFC 6455, browsers always
+    send ``http://`` or ``https://`` in the WebSocket handshake ``Origin``.
     """
-    fwd_host = (websocket.headers.get("x-forwarded-host") or "").strip()
-    if fwd_host:
-        host = fwd_host.split(",")[0].strip().rstrip("/")
-    else:
-        host = (websocket.headers.get("host") or "").strip().rstrip("/")
+    canonical = canonical_public_base_url()
+    if canonical:
+        return canonical
+    host = validate_host_header(websocket.headers.get("host"))
+    if not host:
+        return ""
     forwarded_proto = (websocket.headers.get("x-forwarded-proto") or "").strip().lower()
-    is_secure = forwarded_proto == "https" or websocket.url.scheme in {"https", "wss"}
+    is_secure = (
+        is_production_https()
+        or forwarded_proto == "https"
+        or websocket.url.scheme in {"https", "wss"}
+    )
     scheme = "https" if is_secure else "http"
     return f"{scheme}://{host}"
 
@@ -704,10 +816,13 @@ __all__ = [
     "build_client_embed_snippet",
     "build_embed_snippet",
     "build_widget_ws_url",
+    "canonical_public_base_url",
     "client_ip_from_headers",
     "env_widget_allowed_origins",
     "generate_unique_slug",
+    "get_client_voice_quota",
     "get_effective_client_mode",
+    "is_production_https",
     "issue_widget_token",
     "normalize_origin",
     "normalize_slug",
@@ -722,6 +837,7 @@ __all__ = [
     "sanitize_origin",
     "sanitize_quick_chips",
     "slugify_business_name",
+    "validate_host_header",
     "validate_widget_token",
     "widget_allowed_origins",
     "widget_client_embed_config",

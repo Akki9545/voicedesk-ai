@@ -755,6 +755,18 @@ class _FakePostClient:
     async def post(self, url: str, content: bytes = b"", headers: dict[str, str] | None = None):
         return await self._handler(url, content, headers, self.init_kwargs)
 
+    def stream(self, method: str, url: str, content: bytes = b"", headers: dict[str, str] | None = None):
+        parent = self
+
+        class _StreamCtx:
+            async def __aenter__(self_ctx):
+                return await parent._handler(url, content, headers, parent.init_kwargs)
+
+            async def __aexit__(self_ctx, *args):
+                return False
+
+        return _StreamCtx()
+
 
 class TestPhase2AClientWebhooks(Phase2ATestBase):
     def test_chat_lead_fires_per_client_webhook_with_retry_and_6s_timeout(self):

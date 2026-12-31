@@ -201,18 +201,17 @@ class TestPhase3CMigrations(Phase3CTestBase):
     def test_clients_api_exposes_has_integration_key_and_sync_time_never_hash(self):
         self._create_client(slug="smile-32", allowed_origins="https://smile32.example")
         self._auth_admin()
-        self.assertEqual(
-            self.client.post(
-                "/api/clients/smile-32/integration-key", headers=self._prod_headers()
-            ).status_code,
-            200,
+        key_resp = self.client.post(
+            "/api/clients/smile-32/integration-key", headers=self._prod_headers()
         )
-        # Sync some live data to populate the timestamp.
+        self.assertEqual(key_resp.status_code, 200)
+        key = key_resp.json()["integration_key"]
+        # Sync some live data to populate the timestamp using X-VoiceDesk-Key.
         self.assertEqual(
             self.client.post(
                 "/api/clients/smile-32/sync-data",
                 json={"timings": "Mon-Sat 10am-8pm"},
-                headers=self._prod_headers(),
+                headers={**self._prod_headers(), "X-VoiceDesk-Key": key},
             ).status_code,
             200,
         )

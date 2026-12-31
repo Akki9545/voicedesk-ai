@@ -30,6 +30,7 @@ CLIENT_WEBHOOK_TIMEOUT_SEC = 6.0
 DEFAULT_WEBHOOK_RETRIES = 1
 _RETRY_BACKOFF_SEC = 0.35
 _RESPONSE_SNIPPET_LIMIT = 500
+_MAX_RESPONSE_BYTES = 16 * 1024  # Cap streamed webhook response body read to 16 KB.
 
 # Keep strong references to background webhook tasks so they are not GC'd.
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
@@ -364,33 +365,55 @@ async def _post_json_with_retry(
     last_error: str | None = None
     attempts = 0
 
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         for attempt in range(1, max_attempts + 1):
             attempts = attempt
             try:
-                resp = await client.post(url, content=body_bytes, headers=headers)
-                last_status_code = resp.status_code
-                last_response_text = _truncate(resp.text)
+                async with client.stream("POST", url, content=body_bytes, headers=headers) as resp:
+                    last_status_code = resp.status_code
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in resp.aiter_bytes():
+                        if not chunk:
+                            continue
+                        remaining = _MAX_RESPONSE_BYTES - total
+                        if remaining <= 0:
+                            break
+                        if len(chunk) > remaining:
+                            chunks.append(chunk[:remaining])
+                            total += remaining
+                            break
+                        chunks.append(chunk)
+                        total += len(chunk)
+                        if total >= _MAX_RESPONSE_BYTES:
+                            break
+                    raw_bytes = b"".join(chunks)
+                    encoding = resp.encoding or "utf-8"
+                    try:
+                        body_text = raw_bytes.decode(encoding, errors="replace")
+                    except LookupError:
+                        body_text = raw_bytes.decode("utf-8", errors="replace")
+                    last_response_text = _truncate(body_text)
 
-                if 200 <= resp.status_code < 300:
+                if 200 <= last_status_code < 300:
                     latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
                     return {
                         "sent": True,
-                        "status_code": resp.status_code,
+                        "status_code": last_status_code,
                         "response": last_response_text,
                         "error": None,
                         "attempts": attempts,
                         "latency_ms": latency_ms,
                     }
 
-                last_error = f"HTTP {resp.status_code}"
-                should_retry = 500 <= resp.status_code < 600 and attempt < max_attempts
+                last_error = f"HTTP {last_status_code}"
+                should_retry = 500 <= last_status_code < 600 and attempt < max_attempts
                 if should_retry:
                     logger.warning(
                         "Webhook attempt {}/{} returned {} — retrying ({})",
                         attempt,
                         max_attempts,
-                        resp.status_code,
+                        last_status_code,
                         url,
                     )
                     await asyncio.sleep(_RETRY_BACKOFF_SEC)
@@ -399,7 +422,7 @@ async def _post_json_with_retry(
                 latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
                 return {
                     "sent": False,
-                    "status_code": resp.status_code,
+                    "status_code": last_status_code,
                     "response": last_response_text,
                     "error": last_error,
                     "attempts": attempts,

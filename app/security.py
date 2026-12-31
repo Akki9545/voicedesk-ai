@@ -56,6 +56,10 @@ LOGIN_RATE_MAX_ATTEMPTS = int(os.environ.get("LOGIN_RATE_MAX_ATTEMPTS", "5"))
 LOGIN_RATE_WINDOW_SEC = int(os.environ.get("LOGIN_RATE_WINDOW_SEC", "300"))
 SARVAM_LEAD_RATE_MAX_ATTEMPTS = int(os.environ.get("SARVAM_LEAD_RATE_MAX_ATTEMPTS", "60"))
 SARVAM_LEAD_RATE_WINDOW_SEC = int(os.environ.get("SARVAM_LEAD_RATE_WINDOW_SEC", "60"))
+TEST_RECEIVER_MAX_BODY_BYTES = int(os.environ.get("TEST_RECEIVER_MAX_BODY_BYTES", str(64 * 1024)))
+TEST_RECEIVER_RATE_MAX_ATTEMPTS = int(os.environ.get("TEST_RECEIVER_RATE_MAX_ATTEMPTS", "20"))
+TEST_RECEIVER_RATE_WINDOW_SEC = float(os.environ.get("TEST_RECEIVER_RATE_WINDOW_SEC", "60"))
+TEST_RECEIVER_MAX_PREVIEW_CHARS = int(os.environ.get("TEST_RECEIVER_MAX_PREVIEW_CHARS", "4096"))
 WS_MAX_GLOBAL_SESSIONS = int(os.environ.get("WS_MAX_GLOBAL_SESSIONS", "16"))
 WS_MAX_PER_SESSION_SESSIONS = int(os.environ.get("WS_MAX_PER_SESSION_SESSIONS", "2"))
 MAX_REQUEST_BODY_BYTES = int(os.environ.get("MAX_REQUEST_BODY_BYTES", str(1024 * 1024)))
@@ -215,6 +219,76 @@ def destroy_session(token: str | None) -> None:
 # ---------------------------------------------------------------------------
 _lock = threading.Lock()
 _failed_logins: dict[str, deque[float]] = defaultdict(deque)
+
+
+def trusted_proxy_hops() -> int:
+    """Return number of trusted reverse-proxy hops (default ``1`` for Railway)."""
+    raw = os.environ.get("TRUSTED_PROXY_HOPS", "1").strip()
+    if not raw:
+        return 1
+    try:
+        hops = int(raw)
+    except ValueError:
+        return 1
+    return max(0, hops)
+
+
+def _normalize_ip_literal(candidate: str | None) -> str | None:
+    """Return normalized IPv4/IPv6 string if ``candidate`` is a valid IP, else None."""
+    text = (candidate or "").strip()
+    if not text:
+        return None
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return None
+
+
+def _header_values(headers: Any, name: str) -> list[str]:
+    """Read all values of header ``name`` (handles Starlette ``Headers`` and plain dicts)."""
+    if headers is None:
+        return []
+    if hasattr(headers, "getlist"):
+        return list(headers.getlist(name))
+    val = headers.get(name)
+    if val is None and name.lower() != name:
+        val = headers.get(name.lower())
+    if val is None and hasattr(headers, "items"):
+        target = name.lower()
+        for k, v in headers.items():
+            if str(k).lower() == target:
+                val = v
+                break
+    return [str(val)] if val else []
+
+
+def extract_client_ip(headers: Any, fallback_host: str | None = None) -> str:
+    """Extract an unspoofable client IP from the right side of ``X-Forwarded-For``.
+
+    With ``TRUSTED_PROXY_HOPS=N`` (default ``1`` for Railway/single proxy),
+    selects ``parts[-N]`` from all ``X-Forwarded-For`` header values combined
+    and validates it as a real IPv4/IPv6 address. Prepended spoofed entries
+    on the left are ignored. When ``X-Forwarded-For`` is missing, shorter than
+    ``N``, invalid, or ``TRUSTED_PROXY_HOPS=0``, falls back to
+    ``fallback_host`` (``request.client.host``) or ``"unknown"``.
+    """
+    hops = trusted_proxy_hops()
+    if hops > 0:
+        raw_values = _header_values(headers, "x-forwarded-for")
+        parts = [
+            p.strip()
+            for raw in raw_values
+            for p in raw.split(",")
+            if p.strip()
+        ]
+        if len(parts) >= hops:
+            candidate = _normalize_ip_literal(parts[-hops])
+            if candidate is not None:
+                return candidate
+    fb = (fallback_host or "").strip()
+    if fb:
+        return _normalize_ip_literal(fb) or fb
+    return "unknown"
 
 
 def _prune(now: float, q: deque[float], window: float) -> None:
@@ -564,6 +638,8 @@ _widget_live_sessions = 0  # number of *live* /ws/widget-voice sessions
 _widget_rate_buckets: dict[str, deque[float]] = defaultdict(deque)  # client_ip -> issue timestamps
 _widget_chat_rate_buckets: dict[str, deque[float]] = defaultdict(deque)  # client_ip -> chat timestamps
 _widget_chat_sessions: dict[str, dict[str, Any]] = {}  # chat_token -> short session history
+# client_slug -> {reservation_id: {"seconds": int, "expires_at": float | None}}
+_widget_voice_reservations: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
 _widget_process_secret = secrets.token_bytes(32)  # used only when SESSION_SECRET is unset
 
 
@@ -628,6 +704,118 @@ def widget_token_client_id(token: str) -> str | None:
     with _widget_token_lock:
         entry = _widget_tokens.get(token)
         return entry.get("client_id") if entry else None
+
+
+def widget_revoke_token(token: str | None) -> None:
+    """Remove an unissued/aborted widget token from the in-memory store."""
+    if not token:
+        return
+    with _widget_token_lock:
+        _widget_tokens.pop(token, None)
+
+
+def _prune_voice_reservations_locked(norm_client_id: str, now: float) -> dict[str, dict[str, Any]]:
+    """Drop expired token-stage voice reservations (caller holds ``_widget_token_lock``)."""
+    entries = _widget_voice_reservations.get(norm_client_id)
+    if not entries:
+        return {}
+    expired = [
+        rid
+        for rid, entry in entries.items()
+        if entry.get("expires_at") is not None and float(entry["expires_at"]) <= now
+    ]
+    for rid in expired:
+        entries.pop(rid, None)
+    if not entries:
+        _widget_voice_reservations.pop(norm_client_id, None)
+        return {}
+    return entries
+
+
+def widget_in_flight_voice_seconds(
+    client_id: str | None,
+    *,
+    exclude_id: str | None = None,
+) -> int:
+    """Return total active/pending reserved voice seconds for ``client_id``."""
+    norm = (client_id or "").strip().lower()
+    if not norm:
+        return 0
+    now = time.time()
+    with _widget_token_lock:
+        entries = _prune_voice_reservations_locked(norm, now)
+        return sum(
+            max(0, int(entry.get("seconds") or 0))
+            for rid, entry in entries.items()
+            if rid != exclude_id
+        )
+
+
+def widget_try_reserve_voice_seconds(
+    client_id: str,
+    reservation_id: str,
+    *,
+    used_seconds: int,
+    limit_seconds: int,
+    requested_seconds: int,
+    ttl_sec: float | None = None,
+) -> tuple[bool, int]:
+    """Atomically reserve voice quota seconds for a pending token or live call.
+
+    When ``limit_seconds <= 0`` (unlimited), grants ``requested_seconds`` and
+    still records the reservation so mid-call quota updates stay accurate.
+    When ``limit_seconds > 0``, computes
+    ``remaining = limit_seconds - (used_seconds + other_in_flight_reserved)``;
+    rejects with ``(False, 0)`` if ``remaining <= 0``, else grants and reserves
+    ``min(requested_seconds, remaining)``.
+    """
+    norm = (client_id or "").strip().lower()
+    rid = (reservation_id or "").strip()
+    if not norm or not rid:
+        return False, 0
+    now = time.time()
+    expires_at = (now + float(ttl_sec)) if ttl_sec is not None else None
+    req_sec = max(1, int(requested_seconds))
+    used = max(0, int(used_seconds))
+    limit = max(0, int(limit_seconds))
+    with _widget_token_lock:
+        entries = _prune_voice_reservations_locked(norm, now)
+        other_reserved = sum(
+            max(0, int(entry.get("seconds") or 0))
+            for key, entry in entries.items()
+            if key != rid
+        )
+        if limit == 0:
+            granted = req_sec
+        else:
+            remaining = limit - (used + other_reserved)
+            if remaining <= 0:
+                if norm in _widget_voice_reservations:
+                    _widget_voice_reservations[norm].pop(rid, None)
+                    if not _widget_voice_reservations[norm]:
+                        _widget_voice_reservations.pop(norm, None)
+                return False, 0
+            granted = min(req_sec, remaining)
+        _widget_voice_reservations[norm][rid] = {
+            "seconds": granted,
+            "expires_at": expires_at,
+        }
+        return True, granted
+
+
+def widget_release_voice_reservation(client_id: str | None, reservation_id: str | None) -> None:
+    """Release a pending or active voice quota reservation (idempotent)."""
+    norm = (client_id or "").strip().lower()
+    rid = (reservation_id or "").strip()
+    if not norm or not rid:
+        return
+    with _widget_token_lock:
+        entries = _widget_voice_reservations.get(norm)
+        if not entries:
+            return
+        entries.pop(rid, None)
+        if not entries:
+            _widget_voice_reservations.pop(norm, None)
 
 
 def widget_validate_token(token: str, *, client_ip: str, origin: str | None = None) -> tuple[bool, str]:
@@ -889,13 +1077,14 @@ def _reset_for_widget_tests() -> None:
         _widget_rate_buckets.clear()
         _widget_chat_rate_buckets.clear()
         _widget_chat_sessions.clear()
+        _widget_voice_reservations.clear()
         _widget_live_sessions = 0
     with _lock:
         _failed_portal_logins.clear()
 
 
-def verify_turnstile(token: str, client_ip: str | None = None, secret: str | None = None) -> tuple[bool, str]:
-    """Verify a Cloudflare Turnstile token server-side.
+async def verify_turnstile(token: str, client_ip: str | None = None, secret: str | None = None) -> tuple[bool, str]:
+    """Verify a Cloudflare Turnstile token server-side without blocking the event loop.
 
     Fails closed (``(False, reason)``) when no secret is configured, the token
     is empty, the network check is unreachable, or Cloudflare reports it
@@ -914,11 +1103,11 @@ def verify_turnstile(token: str, client_ip: str | None = None, secret: str | Non
         data = {"secret": secret, "response": token}
         if client_ip:
             data["remoteip"] = client_ip
-        resp = httpx.post(
-            "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-            data=data,
-            timeout=5.0,
-        )
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.post(
+                "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+                data=data,
+            )
         if resp.status_code != 200:
             return False, "turnstile verification unavailable"
         body = resp.json()
@@ -1113,12 +1302,17 @@ __all__ = [
     "SARVAM_LEAD_RATE_WINDOW_SEC",
     "SESSION_COOKIE_NAME",
     "SESSION_COOKIE_MAX_AGE",
+    "TEST_RECEIVER_MAX_BODY_BYTES",
+    "TEST_RECEIVER_MAX_PREVIEW_CHARS",
+    "TEST_RECEIVER_RATE_MAX_ATTEMPTS",
+    "TEST_RECEIVER_RATE_WINDOW_SEC",
     "WEBHOOK_INTERNAL_MODE",
     "WS_MAX_GLOBAL_SESSIONS",
     "WS_MAX_PER_SESSION_SESSIONS",
     "allowed_origins",
     "create_portal_session_cookie",
     "destroy_session",
+    "extract_client_ip",
     "generate_portal_pin",
     "get_admin_password",
     "get_admin_username",
@@ -1139,6 +1333,7 @@ __all__ = [
     "reset_login_failures",
     "reset_portal_login_failures",
     "session_secret_configured",
+    "trusted_proxy_hops",
     "validate_outbound_webhook_url",
     "validate_public_http_url",
     "verify_admin_password",
@@ -1154,12 +1349,16 @@ __all__ = [
     "widget_can_accept_live_session",
     "widget_create_chat_session",
     "widget_get_chat_session",
+    "widget_in_flight_voice_seconds",
     "widget_issue_token",
     "widget_live_session_count",
     "widget_max_concurrent",
     "widget_record_chat_message",
     "widget_record_session",
     "widget_release_session",
+    "widget_release_voice_reservation",
+    "widget_revoke_token",
     "widget_token_client_id",
+    "widget_try_reserve_voice_seconds",
     "widget_validate_token",
 ]
