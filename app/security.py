@@ -69,6 +69,12 @@ WIDGET_MAX_CONCURRENT = int(os.environ.get("WIDGET_MAX_CONCURRENT", "3"))
 # Hard billing cap for public widget calls — a concurrency slot can never run
 # past the call cap plus a small grace window.
 WIDGET_MAX_SECONDS = int(os.environ.get("WIDGET_MAX_SECONDS", "90"))
+# Public widget text-chat tunables (see POST /api/widget/chat).
+WIDGET_CHAT_RATE_MAX_PER_HOUR = int(os.environ.get("WIDGET_CHAT_RATE_MAX_PER_HOUR", "20"))
+WIDGET_CHAT_RATE_WINDOW_HOUR_SEC = 3600.0
+WIDGET_CHAT_SESSION_TTL_SEC = int(os.environ.get("WIDGET_CHAT_SESSION_TTL_SEC", "1800"))
+WIDGET_CHAT_MAX_HISTORY_TURNS = int(os.environ.get("WIDGET_CHAT_MAX_HISTORY_TURNS", "12"))
+WIDGET_CHAT_MAX_SESSIONS = int(os.environ.get("WIDGET_CHAT_MAX_SESSIONS", "5000"))
 # Internal mode flag: when true, the built-in test-receiver URL is allowed
 # and delivered in-process instead of via a server-side HTTP call.
 WEBHOOK_INTERNAL_MODE = os.environ.get("WEBHOOK_INTERNAL_MODE", "1").strip().lower() in {
@@ -304,6 +310,8 @@ _widget_token_lock = threading.Lock()
 _widget_tokens: dict[str, dict[str, Any]] = {}
 _widget_live_sessions = 0  # number of *live* /ws/widget-voice sessions
 _widget_rate_buckets: dict[str, deque[float]] = defaultdict(deque)  # client_ip -> issue timestamps
+_widget_chat_rate_buckets: dict[str, deque[float]] = defaultdict(deque)  # client_ip -> chat timestamps
+_widget_chat_sessions: dict[str, dict[str, Any]] = {}  # chat_token -> short session history
 _widget_process_secret = secrets.token_bytes(32)  # used only when SESSION_SECRET is unset
 
 
@@ -446,11 +454,158 @@ def widget_release_session() -> None:
         _widget_live_sessions = max(0, _widget_live_sessions - 1)
 
 
+def _prune_widget_chat_sessions(now: float) -> None:
+    """Drop expired chat sessions and cap total memory (caller holds lock)."""
+    expired = [
+        tok
+        for tok, entry in _widget_chat_sessions.items()
+        if (now - entry["updated_ts"]) > WIDGET_CHAT_SESSION_TTL_SEC
+    ]
+    for tok in expired:
+        _widget_chat_sessions.pop(tok, None)
+    overflow = len(_widget_chat_sessions) - WIDGET_CHAT_MAX_SESSIONS
+    if overflow > 0:
+        oldest = sorted(
+            _widget_chat_sessions.items(), key=lambda kv: kv[1]["updated_ts"]
+        )[:overflow]
+        for tok, _ in oldest:
+            _widget_chat_sessions.pop(tok, None)
+
+
+def widget_record_chat_message(client_ip: str) -> tuple[bool, int]:
+    """Record one public widget chat message (per-IP rolling hourly cap).
+
+    Returns ``(ok, retry_after_sec)``. Default cap is 20 messages/hour/IP.
+    """
+    now = time.time()
+    with _widget_token_lock:
+        q = _widget_chat_rate_buckets[client_ip]
+        while q and (now - q[0]) > WIDGET_CHAT_RATE_WINDOW_HOUR_SEC:
+            q.popleft()
+        if len(q) >= WIDGET_CHAT_RATE_MAX_PER_HOUR:
+            retry_after = max(1, int(WIDGET_CHAT_RATE_WINDOW_HOUR_SEC - (now - q[0])))
+            return False, retry_after
+        q.append(now)
+        return True, 0
+
+
+def widget_create_chat_session(
+    *,
+    client_ip: str,
+    origin: str,
+    niche: str,
+    language: str,
+    call_id: str | None = None,
+) -> str:
+    """Mint a signed widget chat session token bound to (ip, origin)."""
+    now = time.time()
+    nonce = secrets.token_urlsafe(16)
+    payload = f"chat|{nonce}|{client_ip}|{origin}|{now:.6f}"
+    sig = _widget_hmac(payload)
+    token = f"{payload}.{sig}"
+    with _widget_token_lock:
+        _prune_widget_chat_sessions(now)
+        _widget_chat_sessions[token] = {
+            "ip": client_ip,
+            "origin": origin,
+            "niche": niche,
+            "language": language,
+            "call_id": call_id,
+            "history": [],
+            "created_ts": now,
+            "updated_ts": now,
+        }
+    return token
+
+
+def widget_get_chat_session(
+    token: str,
+    *,
+    client_ip: str,
+    origin: str,
+) -> tuple[dict[str, Any] | None, str]:
+    """Validate a widget chat session token and return a snapshot of its state.
+
+    Rejects forged, malformed, cross-type (e.g. voice tokens), expired,
+    IP-mismatched, origin-mismatched, or unknown session tokens.
+    """
+    if not token:
+        return None, "missing chat token"
+    parts = token.rsplit(".", 1)
+    if len(parts) != 2:
+        return None, "malformed chat token"
+    payload, sig = parts
+    expected = _widget_hmac(payload)
+    if not hmac.compare_digest(expected, sig):
+        return None, "invalid chat token signature"
+    fields = payload.split("|")
+    if len(fields) != 5 or fields[0] != "chat":
+        return None, "malformed chat token"
+    _, _nonce, tok_ip, tok_origin, _ts_s = fields
+    if client_ip and client_ip != "unknown" and tok_ip and tok_ip != "unknown" and client_ip != tok_ip:
+        return None, "chat token IP mismatch"
+    if tok_origin and origin and tok_origin.strip().rstrip("/").lower() != origin.strip().rstrip("/").lower():
+        return None, "chat token origin mismatch"
+    now = time.time()
+    with _widget_token_lock:
+        _prune_widget_chat_sessions(now)
+        entry = _widget_chat_sessions.get(token)
+        if entry is None:
+            return None, "chat session expired"
+        return (
+            {
+                "niche": entry["niche"],
+                "language": entry["language"],
+                "call_id": entry["call_id"],
+                "history": [dict(t) for t in entry["history"]],
+            },
+            "",
+        )
+
+
+def widget_append_chat_turn(
+    token: str,
+    *,
+    user_text: str,
+    assistant_text: str,
+    niche: str | None = None,
+    language: str | None = None,
+    call_id: str | None = None,
+) -> None:
+    """Append a user/assistant exchange to a chat session, capped to recent turns."""
+    with _widget_token_lock:
+        entry = _widget_chat_sessions.get(token)
+        if entry is None:
+            return
+        entry["updated_ts"] = time.time()
+        if niche is not None:
+            entry["niche"] = niche
+        if language is not None:
+            entry["language"] = language
+        if call_id is not None:
+            entry["call_id"] = call_id
+        history: list[dict[str, str]] = entry["history"]
+        u = (user_text or "").strip()
+        a = (assistant_text or "").strip()
+        if u:
+            history.append({"role": "user", "content": u})
+        if a:
+            history.append({"role": "assistant", "content": a})
+        max_turns = max(2, int(WIDGET_CHAT_MAX_HISTORY_TURNS))
+        if len(history) > max_turns:
+            history = history[-max_turns:]
+        while history and history[0].get("role") != "user":
+            history.pop(0)
+        entry["history"] = history
+
+
 def _reset_for_widget_tests() -> None:
     global _widget_live_sessions
     with _widget_token_lock:
         _widget_tokens.clear()
         _widget_rate_buckets.clear()
+        _widget_chat_rate_buckets.clear()
+        _widget_chat_sessions.clear()
         _widget_live_sessions = 0
 
 
@@ -659,11 +814,17 @@ __all__ = [
     "verify_turnstile",
     "ws_acquire_session",
     "ws_release_session",
+    "WIDGET_CHAT_MAX_HISTORY_TURNS",
+    "WIDGET_CHAT_RATE_MAX_PER_HOUR",
     "widget_acquire_session",
+    "widget_append_chat_turn",
     "widget_can_accept_live_session",
+    "widget_create_chat_session",
+    "widget_get_chat_session",
     "widget_issue_token",
     "widget_live_session_count",
     "widget_max_concurrent",
+    "widget_record_chat_message",
     "widget_record_session",
     "widget_release_session",
     "widget_validate_token",

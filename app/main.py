@@ -271,7 +271,7 @@ def _widget_frame_csp(allowed_origins: list[str] | set[str]) -> str:
     )
 
 
-_WIDGET_CORS_PATHS = {"/api/widget/token", "/api/widget/config"}
+_WIDGET_CORS_PATHS = {"/api/widget/token", "/api/widget/chat", "/api/widget/config"}
 _WIDGET_PUBLIC_PATHS = {"/widget.js", "/widget-frame"} | _WIDGET_CORS_PATHS
 
 
@@ -1138,6 +1138,69 @@ class WidgetTokenRequest(BaseModel):
     origin: str | None = Field(default=None, max_length=512)
 
 
+class WidgetChatRequest(BaseModel):
+    """Strict request schema for the public widget text-chat endpoint."""
+
+    message: str = Field(min_length=1, max_length=2000)
+    turnstile_token: str | None = Field(default=None, max_length=4096)
+    chat_token: str | None = Field(default=None, max_length=1024)
+    niche: str | None = Field(default=None, max_length=64)
+    language: str | None = Field(default=None, max_length=16)
+    business_name: str | None = Field(default=None, max_length=200)
+    parent_origin: str | None = Field(default=None, max_length=512)
+    origin: str | None = Field(default=None, max_length=512)
+
+
+def _verify_widget_request_origin(
+    request: Request,
+    parent_origin_raw: str | None,
+    *,
+    surface: str = "Widget",
+) -> tuple[str, JSONResponse | None]:
+    """Enforce ``WIDGET_ALLOWED_ORIGINS`` + self-iframe origin on public widget APIs.
+
+    Returns ``(bound_origin, error_response)``. When ``error_response`` is not
+    ``None`` the caller must return it immediately (fail-closed 403).
+    """
+    allowed = widget.widget_allowed_origins()
+    if not allowed:
+        return "", _widget_error(403, "widget not configured")
+
+    origin = widget.normalize_origin(request.headers.get("origin"))
+    self_origins = widget.request_self_origins(request.headers, url_scheme=request.url.scheme)
+    is_allowed_origin = bool(origin) and widget.origin_is_allowed(origin, allowed)
+    is_self_origin = bool(origin) and widget.origin_in_set(origin, self_origins)
+
+    parent_origin = widget.normalize_origin(parent_origin_raw)
+    if parent_origin and not widget.origin_is_allowed(parent_origin, allowed):
+        logger.warning(
+            "{} rejected: disallowed parent_origin '{}' (Origin='{}')",
+            surface,
+            parent_origin,
+            request.headers.get("origin"),
+        )
+        return "", _widget_error(403, "parent origin not allowed")
+
+    if not origin or (not is_allowed_origin and not is_self_origin):
+        logger.warning("{} rejected: disallowed Origin '{}'", surface, request.headers.get("origin"))
+        return "", _widget_error(403, "origin not allowed")
+
+    return parent_origin or origin, None
+
+
+def _widget_chat_lead_confirmation(language: str, lead_args: dict[str, Any] | None = None) -> str:
+    """Short native-script confirmation reply if Gemini calls ``save_lead`` with no text."""
+    name = str((lead_args or {}).get("name") or "").strip()
+    if language == "mr-IN":
+        who = f", {name}" if name else ""
+        return f"धन्यवाद{who}! मी तुमची माहिती नोट करून घेतली आहे. आमची टीम लवकरच संपर्क करून कन्फर्म करेल."
+    if language == "en-IN":
+        who = f", {name}" if name else ""
+        return f"Thank you{who}! I've noted down your details. Our team will reach out shortly to confirm."
+    who = f", {name} जी" if name else ""
+    return f"धन्यवाद{who}! मैंने आपकी डिटेल्स नोट कर ली हैं। हमारी टीम जल्द ही आपसे संपर्क करके कन्फर्म करेगी।"
+
+
 @app.post("/api/widget/token", include_in_schema=False)
 async def api_widget_token(req: WidgetTokenRequest, request: Request) -> JSONResponse:
     """Mint a single-use, HMAC-signed public widget call token.
@@ -1156,30 +1219,12 @@ async def api_widget_token(req: WidgetTokenRequest, request: Request) -> JSONRes
     Returns ``{"token", "max_seconds", "ws_url"}`` for the widget UI.
     """
     s = get_settings()
-    allowed = widget.widget_allowed_origins()
-    if not allowed:
-        # Fail-closed: with no configured origins the public widget is off.
-        return _widget_error(403, "widget not configured")
+    bound_origin, err = _verify_widget_request_origin(
+        request, req.parent_origin or req.origin, surface="Widget token"
+    )
+    if err is not None:
+        return err
 
-    origin = widget.normalize_origin(request.headers.get("origin"))
-    self_origins = widget.request_self_origins(request.headers, url_scheme=request.url.scheme)
-    is_allowed_origin = bool(origin) and widget.origin_is_allowed(origin, allowed)
-    is_self_origin = bool(origin) and widget.origin_in_set(origin, self_origins)
-
-    parent_origin = widget.normalize_origin(req.parent_origin or req.origin)
-    if parent_origin and not widget.origin_is_allowed(parent_origin, allowed):
-        logger.warning(
-            "Widget token rejected: disallowed parent_origin '{}' (Origin='{}')",
-            parent_origin,
-            request.headers.get("origin"),
-        )
-        return _widget_error(403, "parent origin not allowed")
-
-    if not origin or (not is_allowed_origin and not is_self_origin):
-        logger.warning("Widget token rejected: disallowed Origin '{}'", request.headers.get("origin"))
-        return _widget_error(403, "origin not allowed")
-
-    bound_origin = parent_origin or origin
     client_ip = _client_ip(request)
 
     # Global concurrency cap for *live* public widget calls. Soft check here
@@ -1223,6 +1268,200 @@ async def api_widget_token(req: WidgetTokenRequest, request: Request) -> JSONRes
     payload["niche"] = (req.niche or DEFAULT_NICHE_ID)
     payload["language"] = (req.language or DEFAULT_LANGUAGE)
     return JSONResponse(content=payload)
+
+
+@app.post("/api/widget/chat", include_in_schema=False)
+async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONResponse:
+    """Public text-chat endpoint for the embeddable widget (Gemini LLM only).
+
+    Gated by the same ``WIDGET_ALLOWED_ORIGINS`` + self-iframe origin allowlist
+    as ``/api/widget/token``, optional Cloudflare Turnstile verification (verified
+    once per signed chat session), and a per-IP rate limit (20 messages/hour/IP
+    -> HTTP 429). Never invokes Sarvam STT/TTS. Leads extracted by the Gemini
+    ``save_lead`` tool are persisted with ``source="website_widget_chat"``.
+    """
+    s = get_settings()
+    bound_origin, err = _verify_widget_request_origin(
+        request, req.parent_origin or req.origin, surface="Widget chat"
+    )
+    if err is not None:
+        return err
+
+    user_message = req.message.strip()
+    if not user_message:
+        return _widget_error(400, "Message cannot be empty.")
+
+    client_ip = _client_ip(request)
+    raw_chat_token = (req.chat_token or "").strip()
+    session: dict[str, Any] | None = None
+    if raw_chat_token:
+        session, sess_err = security.widget_get_chat_session(
+            raw_chat_token, client_ip=client_ip, origin=bound_origin
+        )
+        if session is None:
+            logger.warning("Widget chat rejected: invalid session ({}) ip={}", sess_err, client_ip)
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "ok": False,
+                    "error": "Chat session expired. Please send your message again.",
+                    "detail": "Chat session expired. Please send your message again.",
+                    "code": "session_expired",
+                },
+            )
+
+    raw_niche = (
+        req.niche.strip()
+        if req.niche and req.niche.strip()
+        else (session["niche"] if session else DEFAULT_NICHE_ID)
+    )
+    raw_language = (
+        req.language.strip()
+        if req.language and req.language.strip()
+        else (session["language"] if session else DEFAULT_LANGUAGE)
+    )
+    try:
+        niche = get_niche(raw_niche)
+        resolved_language = normalize_language(raw_language)
+    except ValueError as exc:
+        return _widget_error(400, str(exc))
+    resolved_niche = niche["id"]
+    resolved_business = resolve_business_name(resolved_niche, req.business_name)
+
+    if session is None and s.widget_turnstile_enabled:
+        good, detail = security.verify_turnstile(
+            req.turnstile_token or "", client_ip=client_ip, secret=s.turnstile_secret_key
+        )
+        if not good:
+            return _widget_error(400, detail)
+
+    ok, retry_after = security.widget_record_chat_message(client_ip)
+    if not ok:
+        logger.warning("Widget chat rate-limited ip={}", client_ip)
+        resp = _widget_error(
+            429, "Too many chat messages from this network. Please try again later."
+        )
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp
+
+    if not s.gemini_configured:
+        return _widget_error(503, "AI chat is not configured right now.")
+
+    history = session["history"] if session else []
+    call_id: str | None = session["call_id"] if session else None
+    created_new_call = False
+    try:
+        if not call_id or not db.call_exists(call_id):
+            call_id = db.create_call(
+                channel="text",
+                niche=resolved_niche,
+                business_name=resolved_business,
+                language=resolved_language,
+                speaker=None,
+                status="active",
+            )
+            created_new_call = True
+        db.append_call_message(call_id, "user", user_message)
+    except Exception:
+        logger.exception("Failed initializing widget chat call log in SQLite")
+
+    try:
+        out = await _test_chat_gemini(
+            s,
+            user_message,
+            history,
+            niche_id=resolved_niche,
+            business_name=resolved_business,
+            language=resolved_language,
+        )
+    except Exception as exc:
+        logger.warning("widget-chat (gemini) failed: {}", exc)
+        if call_id and created_new_call:
+            try:
+                db.complete_call(call_id, status="error")
+            except Exception:
+                logger.exception("Failed marking widget chat call {} as error", call_id)
+        return _widget_error(502, "Could not generate a reply right now. Please try again.")
+
+    saved_leads: list[dict[str, Any]] = []
+    first_lead_args: dict[str, Any] | None = None
+    for fc in out.get("lead_calls") or []:
+        if fc.get("name") != "save_lead":
+            continue
+        args = fc.get("args") or {}
+        if first_lead_args is None:
+            first_lead_args = args
+        try:
+            lead_record = db.save_lead(
+                call_id=call_id,
+                niche=resolved_niche,
+                business_name=resolved_business,
+                language=resolved_language,
+                name=str(args.get("name") or ""),
+                phone=str(args.get("phone") or ""),
+                requirement=str(args.get("requirement") or ""),
+                preferred_slot=str(args.get("preferred_slot") or ""),
+                notes=str(args.get("notes") or ""),
+                source=widget.LEAD_SOURCE_WIDGET_CHAT,
+                webhook_status="not_configured",
+            )
+            schedule_lead_webhook(lead_record, request_origin=_server_origin(request))
+            saved_leads.append(
+                {
+                    "id": lead_record["id"],
+                    "name": lead_record["name"],
+                    "requirement": lead_record["requirement"],
+                    "preferred_slot": lead_record["preferred_slot"],
+                    "source": lead_record["source"],
+                }
+            )
+        except Exception:
+            logger.exception("Failed persisting widget chat lead for call {}", call_id)
+
+    reply_text = (out.get("reply") or "").strip()
+    if not reply_text and first_lead_args is not None:
+        reply_text = _widget_chat_lead_confirmation(resolved_language, first_lead_args)
+
+    if call_id:
+        try:
+            if reply_text:
+                db.append_call_message(call_id, "assistant", reply_text)
+            db.complete_call(call_id, status="completed")
+        except Exception:
+            logger.exception("Failed finalizing widget chat call {}", call_id)
+
+    if session is None:
+        chat_token = security.widget_create_chat_session(
+            client_ip=client_ip,
+            origin=bound_origin,
+            niche=resolved_niche,
+            language=resolved_language,
+            call_id=call_id,
+        )
+    else:
+        chat_token = raw_chat_token
+    security.widget_append_chat_turn(
+        chat_token,
+        user_text=user_message,
+        assistant_text=reply_text,
+        niche=resolved_niche,
+        language=resolved_language,
+        call_id=call_id,
+    )
+
+    return JSONResponse(
+        content={
+            "ok": True,
+            "reply": reply_text,
+            "chat_token": chat_token,
+            "call_id": call_id,
+            "niche": resolved_niche,
+            "business_name": resolved_business,
+            "language": resolved_language,
+            "lead_saved": bool(saved_leads),
+            "saved_leads": saved_leads,
+        }
+    )
 
 
 @app.get("/api/widget/config", include_in_schema=False)

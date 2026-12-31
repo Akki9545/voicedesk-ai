@@ -26,7 +26,7 @@
     body { display: flex; flex-direction: column; }
 
     .wf-header {
-      padding: 12px 16px 11px;
+      padding: 10px 16px;
       background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 60%, var(--accent-3) 100%);
       color: #fff;
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -42,9 +42,36 @@
     .wf-sub { margin: 1px 0 0; font-size: 10.5px; opacity: .9; }
 
     .wf-body {
-      flex: 1; padding: 11px 16px; display: flex; flex-direction: column; gap: 9px;
+      flex: 1; padding: 9px 16px 10px; display: flex; flex-direction: column; gap: 7px;
       min-height: 0; overflow-y: auto; overflow-x: hidden;
     }
+
+    /* Segmented Voice | Chat mode toggle */
+    .mode-tabs {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+      padding: 3px; border-radius: 11px;
+      background: #f1f5f9; border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .mode-tab {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 6px 10px; border: 0; border-radius: 8px;
+      background: transparent; color: var(--text-2);
+      font-family: var(--font); font-size: 12px; font-weight: 600;
+      cursor: pointer;
+      transition: background .16s ease, color .16s ease, box-shadow .16s ease;
+    }
+    .mode-tab:hover:not(.active) { color: var(--text); }
+    .mode-tab.active {
+      background: #ffffff; color: var(--accent);
+      box-shadow: 0 1px 4px rgba(15, 23, 42, .1), 0 0 0 1px rgba(79, 70, 229, .1);
+    }
+    .mode-tab:focus-visible { outline: 2px solid rgba(99, 102, 241, .5); outline-offset: 1px; }
+
+    .mode-panel {
+      flex: 1; display: flex; flex-direction: column; gap: 7px; min-height: 0;
+    }
+    .mode-panel[hidden] { display: none !important; }
 
     /* Language selector (pre-call) */
     .lang-row { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
@@ -87,7 +114,7 @@
     /* Animated AI Voice Orb stage */
     .stage {
       flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      text-align: center; gap: 8px; min-height: 170px;
+      text-align: center; gap: 8px; min-height: 152px;
       --orb-energy: 0;
     }
     .orb-shell {
@@ -274,10 +301,63 @@
     .cap-row.user { align-self: flex-end; align-items: flex-end; }
     .cap-row.assistant { align-self: flex-start; align-items: flex-start; }
     .cap-sender { font-size: 9.5px; font-weight: 600; color: var(--text-3); margin: 0 3px 1px; }
-    .cap-bubble { padding: 6px 10px; border-radius: 11px; font-size: 12px; line-height: 1.42; word-break: break-word; }
+    .cap-bubble { padding: 6px 10px; border-radius: 11px; font-size: 12px; line-height: 1.42; word-break: break-word; white-space: pre-wrap; }
     .cap-row.assistant .cap-bubble { background: #f1f5f9; color: var(--text); border-bottom-left-radius: 4px; }
     .cap-row.user .cap-bubble { background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
     @keyframes fadeUp { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+
+    /* Chat mode */
+    .chat-messages {
+      flex: 1; min-height: 0; overflow-y: auto;
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 4px 2px 6px; scroll-behavior: smooth;
+    }
+    .chat-messages .cap-bubble { padding: 8px 11px; font-size: 12.5px; line-height: 1.45; }
+    .chat-empty {
+      margin: auto; text-align: center; font-size: 12px; line-height: 1.45;
+      color: var(--text-3); max-width: 248px; padding: 10px 8px;
+    }
+    .chat-typing {
+      display: inline-flex; align-items: center; gap: 4px; padding: 9px 12px;
+      border-radius: 11px; border-bottom-left-radius: 4px; background: #f1f5f9;
+    }
+    .chat-typing span {
+      width: 6px; height: 6px; border-radius: 50%; background: #94a3b8;
+      animation: typingDot 1.15s ease-in-out infinite;
+    }
+    .chat-typing span:nth-child(2) { animation-delay: .16s; }
+    .chat-typing span:nth-child(3) { animation-delay: .32s; }
+    @keyframes typingDot {
+      0%, 80%, 100% { transform: translateY(0); opacity: .45; }
+      40% { transform: translateY(-3px); opacity: 1; }
+    }
+    .chat-form {
+      display: flex; align-items: center; gap: 7px; flex-shrink: 0;
+      padding-top: 8px; border-top: 1px solid var(--border);
+    }
+    .chat-input {
+      flex: 1; min-width: 0; padding: 8px 11px;
+      border-radius: 999px; border: 1px solid var(--border);
+      background: #f8fafc; color: var(--text);
+      font-family: var(--font); font-size: 12.5px; line-height: 1.35;
+      outline: none; transition: border-color .15s ease, background .15s ease, box-shadow .15s ease;
+    }
+    .chat-input:focus {
+      background: #fff; border-color: var(--accent-2);
+      box-shadow: 0 0 0 3px rgba(99, 102, 241, .14);
+    }
+    .chat-input:disabled { opacity: .65; }
+    .chat-send-btn {
+      width: 34px; height: 34px; border-radius: 50%; border: 0; flex-shrink: 0;
+      display: grid; place-items: center; cursor: pointer; color: #fff;
+      background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+      box-shadow: 0 4px 12px -4px rgba(79, 70, 229, .5);
+      transition: transform .12s ease, filter .14s ease, opacity .14s ease;
+    }
+    .chat-send-btn:hover:not(:disabled) { filter: brightness(1.06); transform: translateY(-1px); }
+    .chat-send-btn:active:not(:disabled) { transform: scale(.94); }
+    .chat-send-btn:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }
+    .chat-send-btn:focus-visible { outline: 2px solid rgba(99, 102, 241, .5); outline-offset: 2px; }
 
     .wf-footer {
       padding: 7px 14px; border-top: 1px solid var(--border); background: #f8fafc;
@@ -286,7 +366,7 @@
     }
 
     @media (prefers-reduced-motion: reduce) {
-      .ts-spinner, .orb-ring, .orb-aura, .orb-sheen, .wbar { animation: none !important; }
+      .ts-spinner, .orb-ring, .orb-aura, .orb-sheen, .wbar, .chat-typing span { animation: none !important; }
       .orb-btn { transform: none !important; }
     }
   </style>
@@ -303,6 +383,17 @@
   </header>
 
   <div class="wf-body">
+    <div class="mode-tabs" role="tablist" aria-label="Conversation mode">
+      <button type="button" class="mode-tab active" id="tabVoice" role="tab" aria-selected="true" aria-controls="voicePanel" tabindex="0">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+        <span>Voice</span>
+      </button>
+      <button type="button" class="mode-tab" id="tabChat" role="tab" aria-selected="false" aria-controls="chatPanel" tabindex="-1">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/></svg>
+        <span>Chat</span>
+      </button>
+    </div>
+
     <div class="lang-row">
       <label for="langSelect">Language</label>
       <select id="langSelect" class="lang-select">
@@ -319,47 +410,61 @@
 
     <div id="turnstileWrap" class="hidden collapsed"></div>
 
-    <div class="stage" id="stage" data-state="idle">
-      <div class="orb-shell" id="orbShell">
-        <span class="orb-ring r1" aria-hidden="true"></span>
-        <span class="orb-ring r2" aria-hidden="true"></span>
-        <span class="orb-aura" aria-hidden="true"></span>
-        <button type="button" class="orb-btn" id="micBtn" aria-label="Start voice call">
-          <span class="orb-sheen" aria-hidden="true"></span>
-          <span class="orb-wave" id="orbWave" aria-hidden="true">
-            <span class="wbar" data-bar="0"></span>
-            <span class="wbar" data-bar="1"></span>
-            <span class="wbar" data-bar="2"></span>
-            <span class="wbar" data-bar="3"></span>
-            <span class="wbar" data-bar="4"></span>
-          </span>
+    <div class="mode-panel" id="voicePanel" role="tabpanel" aria-labelledby="tabVoice">
+      <div class="stage" id="stage" data-state="idle">
+        <div class="orb-shell" id="orbShell">
+          <span class="orb-ring r1" aria-hidden="true"></span>
+          <span class="orb-ring r2" aria-hidden="true"></span>
+          <span class="orb-aura" aria-hidden="true"></span>
+          <button type="button" class="orb-btn" id="micBtn" aria-label="Start voice call">
+            <span class="orb-sheen" aria-hidden="true"></span>
+            <span class="orb-wave" id="orbWave" aria-hidden="true">
+              <span class="wbar" data-bar="0"></span>
+              <span class="wbar" data-bar="1"></span>
+              <span class="wbar" data-bar="2"></span>
+              <span class="wbar" data-bar="3"></span>
+              <span class="wbar" data-bar="4"></span>
+            </span>
+          </button>
+        </div>
+
+        <div class="status-line">
+          <span id="statusText">Tap Start to talk to our AI</span>
+          <small id="statusHint">Free __WIDGET_MAX_SECONDS__-second AI voice call — ask anything, book anything.</small>
+        </div>
+
+        <span class="timer-pill hidden" id="timerPill">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+          <span id="timerText">__WIDGET_MAX_TIMER__</span>
+        </span>
+
+        <div class="call-actions">
+          <button type="button" id="startCallBtn">Start Call</button>
+          <button type="button" id="endCallBtn" hidden>
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>
+            <span>End Call</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="captions hidden" id="captions" aria-live="polite">
+        <div class="cap-empty" id="capEmpty">Live captions will appear here during the call.</div>
+      </div>
+    </div>
+
+    <div class="mode-panel" id="chatPanel" role="tabpanel" aria-labelledby="tabChat" hidden>
+      <div class="chat-messages" id="chatMessages" aria-live="polite">
+        <div class="chat-empty" id="chatEmpty">Ask about timings, pricing, or book an appointment — in Hindi, Marathi, or English.</div>
+      </div>
+      <form class="chat-form" id="chatForm">
+        <input type="text" id="chatInput" class="chat-input" placeholder="Type your message..." maxlength="2000" autocomplete="off" aria-label="Type your message" />
+        <button type="submit" id="chatSendBtn" class="chat-send-btn" aria-label="Send message">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
         </button>
-      </div>
-
-      <div class="status-line">
-        <span id="statusText">Tap Start to talk to our AI</span>
-        <small id="statusHint">Free __WIDGET_MAX_SECONDS__-second AI voice call — ask anything, book anything.</small>
-      </div>
-
-      <span class="timer-pill hidden" id="timerPill">
-        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
-        <span id="timerText">__WIDGET_MAX_TIMER__</span>
-      </span>
-
-      <div class="call-actions">
-        <button type="button" id="startCallBtn">Start Call</button>
-        <button type="button" id="endCallBtn" hidden>
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>
-          <span>End Call</span>
-        </button>
-      </div>
+      </form>
     </div>
 
     <div class="banner hidden" id="banner" role="alert"></div>
-
-    <div class="captions hidden" id="captions" aria-live="polite">
-      <div class="cap-empty" id="capEmpty">Live captions will appear here during the call.</div>
-    </div>
   </div>
 
   <footer class="wf-footer">
@@ -391,6 +496,10 @@
     const $ = id => document.getElementById(id);
     const el = {
       title: $('wfTitle'), sub: $('wfSub'), avatar: $('wfAvatar'),
+      tabVoice: $('tabVoice'), tabChat: $('tabChat'),
+      voicePanel: $('voicePanel'), chatPanel: $('chatPanel'),
+      chatMessages: $('chatMessages'), chatEmpty: $('chatEmpty'),
+      chatForm: $('chatForm'), chatInput: $('chatInput'), chatSend: $('chatSendBtn'),
       lang: $('langSelect'),
       tsPill: $('turnstilePill'), tsPillText: $('turnstilePillText'), tsWrap: $('turnstileWrap'),
       stage: $('stage'), orbShell: $('orbShell'), mic: $('micBtn'),
@@ -428,7 +537,7 @@
     function applyMaxSeconds(rawSec) {
       const sec = Math.max(1, Math.floor(Number(rawSec) || config.max_seconds || INITIAL_MAX_SECONDS));
       config.max_seconds = sec;
-      if (el.footer) {
+      if (el.footer && activeMode !== 'chat') {
         el.footer.textContent = `Powered by VoiceDesk AI · secure ${sec}-second AI line`;
       }
       if (!timerInterval && el.timerText) {
@@ -658,9 +767,12 @@
       document.head.appendChild(s);
     }
 
-    function waitForTurnstile(timeoutMs, myGen) {
+    function waitForTurnstile(timeoutMs, myGen, isCancelledFn) {
       if (turnstileToken) return Promise.resolve(turnstileToken);
       if (turnstileLoadFailed) return Promise.resolve(null);
+      const isCancelled = typeof isCancelledFn === 'function'
+        ? isCancelledFn
+        : () => myGen !== callGeneration;
       return new Promise((resolve) => {
         let done = false;
         const finish = (token) => {
@@ -671,7 +783,7 @@
           resolve(token);
         };
         const onToken = (token) => {
-          if (myGen !== callGeneration) finish(null);
+          if (isCancelled()) finish(null);
           else finish(token);
         };
         turnstileWaiters.add(onToken);
@@ -1334,6 +1446,210 @@
       showBanner('ok', 'Call ended.');
     }
 
+    let activeMode = 'voice';
+    let chatToken = null;
+    let chatBusy = false;
+    let chatGeneration = 0;
+
+    function syncChatControls() {
+      const enabled = Boolean(config.enabled) && !chatBusy;
+      if (el.chatInput) el.chatInput.disabled = !enabled;
+      if (el.chatSend) el.chatSend.disabled = !enabled;
+    }
+
+    function appendChatBubble(role, text) {
+      const cleaned = String(text || '').trim();
+      if (!cleaned || !el.chatMessages) return;
+      if (el.chatEmpty) el.chatEmpty.classList.add('hidden');
+      const row = document.createElement('div');
+      row.className = `cap-row ${role === 'user' ? 'user' : 'assistant'}`;
+      const sender = document.createElement('span');
+      sender.className = 'cap-sender';
+      sender.textContent = role === 'user' ? 'You' : 'Assistant';
+      const b = document.createElement('div');
+      b.className = 'cap-bubble';
+      b.textContent = cleaned;
+      row.appendChild(sender);
+      row.appendChild(b);
+      el.chatMessages.appendChild(row);
+      el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+    }
+
+    function showChatTyping() {
+      removeChatTyping();
+      if (!el.chatMessages) return;
+      if (el.chatEmpty) el.chatEmpty.classList.add('hidden');
+      const row = document.createElement('div');
+      row.className = 'cap-row assistant';
+      row.id = 'chatTypingRow';
+      const sender = document.createElement('span');
+      sender.className = 'cap-sender';
+      sender.textContent = 'Assistant';
+      const dots = document.createElement('div');
+      dots.className = 'chat-typing';
+      dots.setAttribute('aria-label', 'Assistant is typing');
+      dots.innerHTML = '<span></span><span></span><span></span>';
+      row.appendChild(sender);
+      row.appendChild(dots);
+      el.chatMessages.appendChild(row);
+      el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+    }
+
+    function removeChatTyping() {
+      const row = $('chatTypingRow');
+      if (row && row.parentNode) row.parentNode.removeChild(row);
+    }
+
+    function switchMode(nextMode) {
+      const target = nextMode === 'chat' ? 'chat' : 'voice';
+      if (target === 'chat' && hasActiveResources()) {
+        // Switching from Voice to Chat during a call must cleanly end mic, timer, and WS first.
+        sendEndSignal();
+        cleanupCallResources('switched_to_chat');
+        if (config.turnstile_required && turnstileConsumed) {
+          resetTurnstile();
+        }
+        resetToIdle('Tap Start to talk to our AI', idleHintText());
+      } else if (target === 'chat') {
+        clearTimeout(pendingAutoCloseTimer);
+        pendingAutoCloseTimer = null;
+        resetTimerUI();
+      }
+      if (activeMode === target) return;
+      activeMode = target;
+      const isChat = target === 'chat';
+
+      el.tabVoice.classList.toggle('active', !isChat);
+      el.tabVoice.setAttribute('aria-selected', String(!isChat));
+      el.tabVoice.tabIndex = isChat ? -1 : 0;
+
+      el.tabChat.classList.toggle('active', isChat);
+      el.tabChat.setAttribute('aria-selected', String(isChat));
+      el.tabChat.tabIndex = isChat ? 0 : -1;
+
+      el.voicePanel.hidden = isChat;
+      el.chatPanel.hidden = !isChat;
+      hideBanner();
+
+      if (isChat) {
+        el.sub.textContent = 'Instant AI Receptionist · text chat';
+        if (el.footer) el.footer.textContent = 'Powered by VoiceDesk AI · secure AI chat';
+        el.lang.disabled = false;
+        syncChatControls();
+        if (el.chatMessages) el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+        if (el.chatInput && !el.chatInput.disabled) {
+          setTimeout(() => { try { el.chatInput.focus(); } catch (_) {} }, 30);
+        }
+      } else {
+        el.sub.textContent = 'Instant AI Receptionist · live voice';
+        applyMaxSeconds(config.max_seconds);
+      }
+    }
+
+    async function sendChatMessage(ev) {
+      if (ev) ev.preventDefault();
+      if (chatBusy) return;
+      if (!config.enabled) {
+        showBanner('err', 'The AI receptionist is not enabled on this site yet. Please try again later.');
+        return;
+      }
+      const message = (el.chatInput.value || '').trim();
+      if (!message) return;
+
+      const myChatGen = ++chatGeneration;
+      hideBanner();
+      appendChatBubble('user', message);
+      el.chatInput.value = '';
+      chatBusy = true;
+      syncChatControls();
+      showChatTyping();
+
+      try {
+        if (config.turnstile_required && !chatToken) {
+          if (turnstileLoadFailed) {
+            removeChatTyping();
+            showBanner('err', 'Security verification could not load. Please check your connection or blocker settings.');
+            return;
+          }
+          if (!turnstileToken) {
+            showTurnstilePill('Securing AI line...');
+            if (turnstileWidget !== null && (turnstileError || turnstileExpired || turnstileConsumed || !turnstileInitializing)) {
+              resetTurnstile();
+            } else if (turnstileWidget === null && !turnstileScriptLoading) {
+              renderTurnstile();
+            }
+            const tok = await waitForTurnstile(30000, myChatGen, () => myChatGen !== chatGeneration);
+            if (myChatGen !== chatGeneration) return;
+            if (!tok) {
+              hideTurnstilePill();
+              removeChatTyping();
+              showBanner('err', 'Security verification did not complete. Please try again.');
+              return;
+            }
+          }
+        }
+
+        const payload = {
+          message,
+          language: el.lang.value,
+        };
+        if (NICHE) payload.niche = NICHE;
+        if (PARENT_ORIGIN) payload.parent_origin = PARENT_ORIGIN;
+        if (chatToken) {
+          payload.chat_token = chatToken;
+        } else if (turnstileToken) {
+          payload.turnstile_token = turnstileToken;
+          turnstileToken = null;
+          turnstileConsumed = true;
+        }
+
+        const r = await fetch('/api/widget/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'omit',
+          body: JSON.stringify(payload),
+        });
+        if (myChatGen !== chatGeneration) return;
+        const body = await r.json().catch(() => ({}));
+        removeChatTyping();
+
+        if (r.status === 403 && body.code === 'session_expired') {
+          chatToken = null;
+          if (config.turnstile_required) resetTurnstile();
+          showBanner('err', extractErrorMessage(body, r.status, 'Chat session expired. Please send your message again.'));
+          return;
+        }
+        if (r.status === 429) {
+          showBanner('err', extractErrorMessage(body, r.status, 'Too many chat messages right now. Please try again later.'));
+          return;
+        }
+        if (!r.ok || !body.ok) {
+          if (r.status === 400 && config.turnstile_required && !chatToken) resetTurnstile();
+          showBanner('err', extractErrorMessage(body, r.status, 'Could not send message. Please try again.'));
+          return;
+        }
+
+        if (body.chat_token) chatToken = body.chat_token;
+        if (body.reply) appendChatBubble('assistant', body.reply);
+        if (body.lead_saved && Array.isArray(body.saved_leads) && body.saved_leads.length > 0) {
+          const lead = body.saved_leads[0] || {};
+          showBanner('ok', `We saved your details${lead.name ? ', ' + lead.name : ''}. Our team will reach out shortly.`);
+        }
+      } catch (_) {
+        if (myChatGen !== chatGeneration) return;
+        removeChatTyping();
+        showBanner('err', 'Network error reaching the AI service. Please try again.');
+      } finally {
+        if (myChatGen === chatGeneration) {
+          chatBusy = false;
+          syncChatControls();
+          if (activeMode === 'chat' && el.chatInput && !el.chatInput.disabled) {
+            try { el.chatInput.focus(); } catch (_) {}
+          }
+        }
+      }
+    }
+
     function endCallOnClose(opts) {
       const silent = Boolean(opts && opts.silent);
       clearTimeout(pendingAutoCloseTimer);
@@ -1352,6 +1668,20 @@
     if (DEFAULT_LANG && ['hi-IN', 'mr-IN', 'en-IN'].includes(DEFAULT_LANG)) el.lang.value = DEFAULT_LANG;
     el.lang.value = el.lang.value || 'hi-IN';
 
+    el.tabVoice.addEventListener('click', () => switchMode('voice'));
+    el.tabChat.addEventListener('click', () => switchMode('chat'));
+    [el.tabVoice, el.tabChat].forEach((tab) => {
+      tab.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+          e.preventDefault();
+          const next = activeMode === 'voice' ? 'chat' : 'voice';
+          switchMode(next);
+          (next === 'chat' ? el.tabChat : el.tabVoice).focus();
+        }
+      });
+    });
+    el.chatForm.addEventListener('submit', sendChatMessage);
+
     el.mic.addEventListener('click', () => ((isVoiceActive || isStarting) ? endCallNow() : startCall()));
     el.start.addEventListener('click', startCall);
     el.end.addEventListener('click', endCallNow);
@@ -1361,11 +1691,19 @@
       if (PARENT_ORIGIN && ev.origin !== PARENT_ORIGIN && ev.origin !== location.origin) return;
       endCallOnClose({ silent: false });
     });
-    window.addEventListener('pagehide', () => endCallOnClose({ silent: true }));
-    window.addEventListener('beforeunload', () => endCallOnClose({ silent: true }));
+    window.addEventListener('pagehide', () => {
+      chatGeneration += 1;
+      endCallOnClose({ silent: true });
+    });
+    window.addEventListener('beforeunload', () => {
+      chatGeneration += 1;
+      endCallOnClose({ silent: true });
+    });
 
     applyHeader();
+    syncChatControls();
     loadConfig().then(() => {
+      syncChatControls();
       if (!config.enabled) {
         setStage('idle');
         showBanner('err', 'The AI receptionist is not enabled for this website yet. Please contact the site owner.');

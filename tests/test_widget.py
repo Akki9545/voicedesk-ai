@@ -845,5 +845,360 @@ class TestWidgetFrameEndToEnd(WidgetBase):
             self._restore_env(saved)
 
 
+# ---------------------------------------------------------------------------
+# 9. Public widget text chat (POST /api/widget/chat + Voice | Chat tabs)
+# ---------------------------------------------------------------------------
+class TestWidgetChat(WidgetBase):
+    _RAILWAY_HOST = "voicedesk-ai-production-15fd93fd.up.railway.app"
+    _RAILWAY_ORIGIN = f"https://{_RAILWAY_HOST}"
+
+    def _with_env(self, overrides: dict[str, str]):
+        saved = {k: os.environ.get(k) for k in overrides}
+        for k, v in overrides.items():
+            os.environ[k] = v
+        from app.config import get_settings
+
+        get_settings.cache_clear()
+        return saved
+
+    def _restore_env(self, saved: dict[str, str | None]) -> None:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        from app.config import get_settings
+
+        get_settings.cache_clear()
+
+    def _fake_gemini(self, reply: str = "नमस्ते, रूट कैनाल का खर्च ₹3,500 – ₹8,000 है।", lead_calls=None):
+        async def _stub(s, user_text, history, *, niche_id, business_name=None, language="hi-IN"):
+            return {
+                "provider": "gemini",
+                "model": "gemini-test",
+                "niche": niche_id,
+                "language": language,
+                "business_name": business_name or "VoiceDesk Dental Clinic",
+                "reply": reply,
+                "lead_calls": list(lead_calls or []),
+            }
+
+        return _stub
+
+    def test_allowed_origin_returns_ai_reply(self):
+        saved = self._with_env({"GEMINI_API_KEY": "test-gemini-key"})
+        try:
+            with mock.patch("app.main._test_chat_gemini", new=self._fake_gemini()) as _m:
+                r = self.client.post(
+                    "/api/widget/chat",
+                    json={
+                        "message": "रूट कैनाल का खर्च कितना है?",
+                        "niche": "dental_clinic",
+                        "language": "hi-IN",
+                    },
+                    headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.1"},
+                )
+            self.assertEqual(r.status_code, 200, r.text)
+            body = r.json()
+            self.assertTrue(body.get("ok"))
+            self.assertEqual(body.get("niche"), "dental")
+            self.assertEqual(body.get("language"), "hi-IN")
+            self.assertIn("रूट कैनाल", body.get("reply", ""))
+            self.assertTrue(body.get("chat_token"))
+            self.assertTrue(body.get("call_id"))
+            self.assertEqual(r.headers.get("access-control-allow-origin"), _ALLOWED_ORIGIN)
+        finally:
+            self._restore_env(saved)
+
+    def test_self_iframe_origin_with_allowed_and_disallowed_parent_origin(self):
+        saved = self._with_env({"GEMINI_API_KEY": "test-gemini-key"})
+        try:
+            with mock.patch("app.main._test_chat_gemini", new=self._fake_gemini("Sure, we are open 10 AM to 8 PM.")):
+                ok_resp = self.client.post(
+                    "/api/widget/chat",
+                    json={
+                        "message": "What are your timings?",
+                        "niche": "dental_clinic",
+                        "language": "en-IN",
+                        "parent_origin": _ALLOWED_ORIGIN,
+                    },
+                    headers={
+                        "Host": self._RAILWAY_HOST,
+                        "X-Forwarded-Proto": "https",
+                        "Origin": self._RAILWAY_ORIGIN,
+                        "X-Forwarded-For": "40.0.0.2",
+                    },
+                )
+                self.assertEqual(ok_resp.status_code, 200, ok_resp.text)
+                self.assertTrue(ok_resp.json().get("ok"))
+
+            bad_parent = self.client.post(
+                "/api/widget/chat",
+                json={
+                    "message": "Hi",
+                    "niche": "dental_clinic",
+                    "parent_origin": _DISALLOWED_ORIGIN,
+                },
+                headers={
+                    "Host": self._RAILWAY_HOST,
+                    "X-Forwarded-Proto": "https",
+                    "Origin": self._RAILWAY_ORIGIN,
+                    "X-Forwarded-For": "40.0.0.3",
+                },
+            )
+            self.assertEqual(bad_parent.status_code, 403, bad_parent.text)
+            self.assertIn("parent origin not allowed", bad_parent.json().get("detail", ""))
+        finally:
+            self._restore_env(saved)
+
+    def test_disallowed_and_missing_origin_403(self):
+        saved = self._with_env({"GEMINI_API_KEY": "test-gemini-key"})
+        try:
+            r1 = self.client.post(
+                "/api/widget/chat",
+                json={"message": "Hello", "niche": "dental_clinic"},
+                headers={"origin": _DISALLOWED_ORIGIN},
+            )
+            self.assertEqual(r1.status_code, 403, r1.text)
+            self.assertFalse(r1.json().get("ok"))
+
+            r2 = self.client.post(
+                "/api/widget/chat",
+                json={"message": "Hello", "niche": "dental_clinic"},
+            )
+            self.assertEqual(r2.status_code, 403, r2.text)
+
+            pre_bad = self.client.options(
+                "/api/widget/chat",
+                headers={"origin": _DISALLOWED_ORIGIN},
+            )
+            self.assertEqual(pre_bad.status_code, 403)
+
+            pre_ok = self.client.options(
+                "/api/widget/chat",
+                headers={"origin": _ALLOWED_ORIGIN},
+            )
+            self.assertEqual(pre_ok.status_code, 204)
+            self.assertEqual(pre_ok.headers.get("access-control-allow-origin"), _ALLOWED_ORIGIN)
+        finally:
+            self._restore_env(saved)
+
+    def test_rate_limit_21st_message_429(self):
+        saved = self._with_env({"GEMINI_API_KEY": "test-gemini-key"})
+        try:
+            with mock.patch("app.main._test_chat_gemini", new=self._fake_gemini("Hello!")):
+                for i in range(20):
+                    r = self.client.post(
+                        "/api/widget/chat",
+                        json={"message": f"msg {i + 1}", "niche": "dental_clinic", "language": "en-IN"},
+                        headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.40.40.40"},
+                    )
+                    self.assertEqual(r.status_code, 200, f"message {i + 1} failed: {r.text}")
+
+                r21 = self.client.post(
+                    "/api/widget/chat",
+                    json={"message": "msg 21", "niche": "dental_clinic", "language": "en-IN"},
+                    headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.40.40.40"},
+                )
+                self.assertEqual(r21.status_code, 429, f"21st message should be 429: {r21.text}")
+                self.assertTrue(r21.headers.get("retry-after"))
+
+                # Different IP still has full quota.
+                other_ip = self.client.post(
+                    "/api/widget/chat",
+                    json={"message": "hi from other ip", "niche": "dental_clinic", "language": "en-IN"},
+                    headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.40.40.41"},
+                )
+                self.assertEqual(other_ip.status_code, 200, other_ip.text)
+        finally:
+            self._restore_env(saved)
+
+    def test_lead_saved_with_website_widget_chat_source_and_fallback_reply(self):
+        from app import db as app_db
+
+        saved = self._with_env({"GEMINI_API_KEY": "test-gemini-key"})
+        try:
+            lead_call = [
+                {
+                    "name": "save_lead",
+                    "args": {
+                        "niche": "dental",
+                        "business_name": "VoiceDesk Dental Clinic",
+                        "name": "Priya Deshmukh",
+                        "phone": "9876543210",
+                        "requirement": "Root Canal",
+                        "preferred_slot": "Tomorrow 5 PM",
+                        "notes": "Mild tooth pain",
+                    },
+                }
+            ]
+            # Simulate Gemini calling save_lead with empty text part.
+            with mock.patch("app.main._test_chat_gemini", new=self._fake_gemini("", lead_calls=lead_call)):
+                r = self.client.post(
+                    "/api/widget/chat",
+                    json={
+                        "message": "मला उद्या ५ वाजता रूट कैनाल अपॉइंटमेंट हवी आहे, प्रिया देशमुख 9876543210",
+                        "niche": "dental_clinic",
+                        "language": "mr-IN",
+                    },
+                    headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.9"},
+                )
+            self.assertEqual(r.status_code, 200, r.text)
+            body = r.json()
+            self.assertTrue(body.get("lead_saved"))
+            self.assertTrue(body.get("reply"), "expected polite confirmation reply when tool returns no text")
+            self.assertIn("Priya Deshmukh", body["reply"])
+            self.assertEqual(body["saved_leads"][0]["source"], "website_widget_chat")
+
+            stored = app_db.get_lead(body["saved_leads"][0]["id"])
+            self.assertIsNotNone(stored)
+            self.assertEqual(stored["source"], "website_widget_chat")
+            self.assertEqual(stored["name"], "Priya Deshmukh")
+            self.assertEqual(stored["phone"], "9876543210")
+            self.assertEqual(stored["requirement"], "Root Canal")
+            self.assertEqual(stored["preferred_slot"], "Tomorrow 5 PM")
+        finally:
+            self._restore_env(saved)
+
+    def test_multi_turn_history_and_turnstile_session_reuse(self):
+        saved = self._with_env(
+            {
+                "GEMINI_API_KEY": "test-gemini-key",
+                "TURNSTILE_SITE_KEY": "0x4AAAAAAA_site_key",
+                "TURNSTILE_SECRET_KEY": "0x4AAAAAAA_secret_key",
+            }
+        )
+        seen_histories: list[list[dict[str, str]]] = []
+
+        async def _capture(s, user_text, history, *, niche_id, business_name=None, language="hi-IN"):
+            seen_histories.append([dict(h) for h in history])
+            return {
+                "provider": "gemini",
+                "model": "gemini-test",
+                "niche": niche_id,
+                "language": language,
+                "business_name": business_name or "VoiceDesk Dental Clinic",
+                "reply": f"Echo: {user_text}",
+                "lead_calls": [],
+            }
+
+        try:
+            # Missing Turnstile on first message -> 400.
+            with mock.patch("app.security.verify_turnstile", return_value=(False, "missing turnstile token")):
+                r0 = self.client.post(
+                    "/api/widget/chat",
+                    json={"message": "Hi", "niche": "dental_clinic", "language": "en-IN"},
+                    headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.15"},
+                )
+            self.assertEqual(r0.status_code, 400, r0.text)
+
+            # Valid Turnstile on turn 1 creates a signed chat session.
+            with (
+                mock.patch("app.security.verify_turnstile", return_value=(True, "")) as vt,
+                mock.patch("app.main._test_chat_gemini", new=_capture),
+            ):
+                r1 = self.client.post(
+                    "/api/widget/chat",
+                    json={
+                        "message": "Do you do cleaning?",
+                        "niche": "dental_clinic",
+                        "language": "en-IN",
+                        "turnstile_token": "valid-ts-tok",
+                    },
+                    headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.15"},
+                )
+            vt.assert_called_once()
+            self.assertEqual(r1.status_code, 200, r1.text)
+            chat_token = r1.json()["chat_token"]
+
+            # Turn 2 reuses chat_token without calling Turnstile again, with turn 1 history.
+            with (
+                mock.patch("app.security.verify_turnstile", side_effect=AssertionError("should not re-verify Turnstile")),
+                mock.patch("app.main._test_chat_gemini", new=_capture),
+            ):
+                r2 = self.client.post(
+                    "/api/widget/chat",
+                    json={
+                        "message": "How much does it cost?",
+                        "chat_token": chat_token,
+                    },
+                    headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.15"},
+                )
+            self.assertEqual(r2.status_code, 200, r2.text)
+            self.assertEqual(len(seen_histories), 2)
+            self.assertEqual(seen_histories[0], [])
+            self.assertEqual(
+                seen_histories[1],
+                [
+                    {"role": "user", "content": "Do you do cleaning?"},
+                    {"role": "assistant", "content": "Echo: Do you do cleaning?"},
+                ],
+            )
+
+            # Same chat_token from a different IP or tampered token -> 403 session_expired.
+            r_ip = self.client.post(
+                "/api/widget/chat",
+                json={"message": "Hijack?", "chat_token": chat_token},
+                headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.99"},
+            )
+            self.assertEqual(r_ip.status_code, 403, r_ip.text)
+            self.assertEqual(r_ip.json().get("code"), "session_expired")
+
+            r_bad = self.client.post(
+                "/api/widget/chat",
+                json={"message": "Forged?", "chat_token": "chat|forged.0000"},
+                headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.15"},
+            )
+            self.assertEqual(r_bad.status_code, 403, r_bad.text)
+        finally:
+            self._restore_env(saved)
+
+    def test_whitespace_and_unknown_niche_400(self):
+        saved = self._with_env({"GEMINI_API_KEY": "test-gemini-key"})
+        try:
+            r_ws = self.client.post(
+                "/api/widget/chat",
+                json={"message": "   ", "niche": "dental_clinic"},
+                headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.20"},
+            )
+            self.assertEqual(r_ws.status_code, 400, r_ws.text)
+
+            r_niche = self.client.post(
+                "/api/widget/chat",
+                json={"message": "Hello", "niche": "unknown_xyz"},
+                headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.20"},
+            )
+            self.assertEqual(r_niche.status_code, 400, r_niche.text)
+        finally:
+            self._restore_env(saved)
+
+    def test_widget_frame_has_voice_and_chat_tabs_and_valid_js(self):
+        r = self.client.get("/widget-frame")
+        self.assertEqual(r.status_code, 200, r.text)
+        html = r.text
+        self.assertIn('id="tabVoice"', html)
+        self.assertIn('id="tabChat"', html)
+        self.assertIn('placeholder="Type your message..."', html)
+        self.assertIn("/api/widget/chat", html)
+        self.assertIn("switched_to_chat", html)
+        self.assertIn("cleanupCallResources('switched_to_chat')", html)
+
+        node = shutil.which("node")
+        if node is not None:
+            match = re.search(r"<script>([\s\S]*?)</script>", html)
+            self.assertIsNotNone(match)
+            with tempfile.NamedTemporaryFile(suffix=".js", mode="w", encoding="utf-8", delete=False) as tmp:
+                tmp.write(match.group(1))
+                tmp_path = tmp.name
+            try:
+                proc = subprocess.run([node, "--check", tmp_path], capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, f"inline JS syntax error:\n{proc.stderr}")
+            finally:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

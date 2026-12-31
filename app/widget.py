@@ -35,6 +35,7 @@ from app.config import get_settings
 
 WIDGET_TOKEN_TTL_SEC = security.WIDGET_TOKEN_TTL_SEC
 LEAD_SOURCE_WIDGET = "website_widget"
+LEAD_SOURCE_WIDGET_CHAT = "website_widget_chat"
 
 
 # ---------------------------------------------------------------------------
@@ -376,6 +377,7 @@ def build_widget_ws_url(host: str, *, secure: bool, token: str, slot: str | None
 
 __all__ = [
     "LEAD_SOURCE_WIDGET",
+    "LEAD_SOURCE_WIDGET_CHAT",
     "WIDGET_TOKEN_TTL_SEC",
     "build_embed_snippet",
     "build_widget_ws_url",
