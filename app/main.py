@@ -44,7 +44,7 @@ from typing import Any, AsyncIterator, Literal
 import pipecat
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
@@ -1061,14 +1061,29 @@ async def widget_frame() -> FileResponse:
     return FileResponse(_STATIC_DIR / "widget-frame.html")
 
 
+_WIDGET_JS_PLACEHOLDER = "__WIDGET_SERVER_ORIGIN__"
+
+
 @app.get("/widget.js", response_model=None, include_in_schema=False)
-async def widget_js() -> FileResponse:
+async def widget_js(request: Request) -> Response:
     """Serve the 1-line public embed script that injects the floating button.
 
-    Public, static, and cacheable. It reads its (secret-free) config from
-    ``GET /api/widget/config`` and opens the sandboxed ``/widget-frame``.
+    Public. The static template at ``static/widget.js`` carries a
+    ``__WIDGET_SERVER_ORIGIN__`` placeholder that is replaced, per request,
+    with this deployment's public origin so the embed's iframe/API calls
+    point back at *this* server (never a hardcoded loopback address). The
+    origin is resolved by :func:`app.widget.widget_public_root` from
+    ``PUBLIC_BASE_URL`` (if set) or the request's ``Host`` /
+    ``X-Forwarded-Proto`` / ``X-Forwarded-Host`` headers. It reads its
+    (secret-free) config from ``GET /api/widget/config`` and opens the
+    sandboxed ``/widget-frame``.
     """
-    return FileResponse(_STATIC_DIR / "widget.js", media_type="application/javascript")
+    root = widget.widget_public_root(request.headers)
+    template = (_STATIC_DIR / "widget.js").read_text(encoding="utf-8")
+    body = template.replace(_WIDGET_JS_PLACEHOLDER, json.dumps(root))
+    # The body differs per Host only when PUBLIC_BASE_URL is unset; vary on it.
+    vary = "Host" if not get_settings().public_base_url else "Accept-Encoding"
+    return Response(content=body, media_type="application/javascript", headers={"Vary": vary})
 
 
 class WidgetTokenRequest(BaseModel):

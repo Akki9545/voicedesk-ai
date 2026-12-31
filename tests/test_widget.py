@@ -10,6 +10,12 @@ Proves the required checks from the widget task:
      ``WIDGET_MAX_SECONDS`` (unit-tested with a short 2s override).
   5. Admin surface still holds: ``/login``, ``/api/leads`` (401 unauth),
      unauth ``/ws/voice`` (1008), and ``/api/webhooks/sarvam-lead``.
+  6. ``GET /widget.js`` injects the deployment's public origin (from
+     ``PUBLIC_BASE_URL`` or the request's ``X-Forwarded-Proto`` /
+     ``X-Forwarded-Host`` / ``Host`` headers) and never outputs a loopback
+     origin or the invalid ``allow-microphone`` sandbox token;
+     ``GET /widget-frame`` returns a valid ``frame-ancestors`` CSP without
+     ``X-Frame-Options: DENY``.
 
 Environment is fixed up *before* ``app.main`` is imported so the app boots
 against a throwaway SQLite DB. Run with the stdlib runner::
@@ -371,6 +377,134 @@ class TestFramingHeaders(WidgetBase):
     def test_root_still_deny(self):
         r = self.client.get("/", follow_redirects=False)
         self.assertEqual(r.headers.get("x-frame-options"), "DENY")
+
+
+# ---------------------------------------------------------------------------
+# 7. GET /widget.js embed-script origin injection + framing headers
+# ---------------------------------------------------------------------------
+class TestWidgetScriptOrigin(WidgetBase):
+    """``GET /widget.js`` must never point customer browsers at a dead
+    loopback origin (the live ``127.0.0.1:8000 ERR_CONNECTION_REFUSED`` bug),
+    must never ship the invalid ``allow-microphone`` sandbox token, and must
+    still frame ``/widget-frame`` with a valid ``frame-ancestors`` CSP while
+    keeping ``X-Frame-Options: DENY`` off that document.
+
+    The server injects the deployment origin by replacing the
+    ``__WIDGET_SERVER_ORIGIN__`` placeholder in the static template,
+    resolved from ``PUBLIC_BASE_URL`` or the request's
+    ``X-Forwarded-Proto`` / ``X-Forwarded-Host`` / ``Host`` headers.
+    """
+
+    _PROD_HOST = "voicedesk-ai-production.up.railway.app"
+    _HEADERS = {
+        "host": _PROD_HOST,
+        "x-forwarded-proto": "https",
+    }
+
+    def _body(self, headers=None):
+        r = self.client.get("/widget.js", headers=headers or self._HEADERS)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r
+
+    def test_prod_host_injects_public_origin(self):
+        body = self._body().text
+        # The public origin *is* present and https (forced for a public host).
+        self.assertIn(f'"https://{self._PROD_HOST}"', body)
+        # The un-substituted placeholder is gone from the served copy.
+        self.assertNotIn('WIDGET_SERVER_ORIGIN = "__WIDGET_SERVER_ORIGIN__"', body)
+
+    def test_prod_host_never_outputs_loopback_or_invalid_sandbox(self):
+        body = self._body().text
+        # The live bug: the served embed script must never point the browser at
+        # a loopback/localhost origin (no 127.0.0.1:8000, no http://localhost).
+        for bad in ("127.0.0.1", "http://127.0.0.1", "http://localhost", "127.0.0.1:8000"):
+            self.assertNotIn(bad, body)
+        # The invalid `allow-microphone` sandbox token is gone; the frame keeps
+        # the delegated mic/autoplay permission flags instead.
+        self.assertNotIn("allow-microphone", body)
+        self.assertIn("microphone; autoplay", body)
+        # No `sandbox` attribute is set on the iframe (the one Chromium warned
+        # about) — the token `sandbox` does not appear anywhere in the source.
+        self.assertNotIn("sandbox", body)
+
+    def test_loopback_host_is_never_injected(self):
+        # Even a raw loopback Host must not leak into the served script:
+        # the helper yields "" so the client derives the origin from the
+        # <script> URL instead.
+        r = self.client.get("/widget.js", headers={"host": "127.0.0.1:8000", "x-forwarded-proto": "https"})
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn("127.0.0.1:8000", r.text)
+        self.assertNotIn("127.0.0.1", r.text)
+        # The placeholder remains (no usable origin) so the client's
+        # fallback path (script-tag URL) kicks in.
+        self.assertIn("WIDGET_SERVER_ORIGIN", r.text)
+
+    def test_public_base_url_wins_over_headers(self):
+        # PUBLIC_BASE_URL, when set, is the canonical origin regardless of
+        # the request Host (covers a proxied deployment where Host is the
+        # container's loopback address).
+        saved = os.environ.get("PUBLIC_BASE_URL")
+        os.environ["PUBLIC_BASE_URL"] = "https://public.voicedesk-ai.example.com/"
+        try:
+            from app.config import get_settings
+
+            get_settings.cache_clear()
+            body = self._body().text  # request Host is the prod Railway host
+            self.assertIn('"https://public.voicedesk-ai.example.com"', body)
+            self.assertNotIn(self._PROD_HOST, body)
+        finally:
+            if saved is not None:
+                os.environ["PUBLIC_BASE_URL"] = saved
+            else:
+                os.environ.pop("PUBLIC_BASE_URL", None)
+            from app.config import get_settings
+
+            get_settings.cache_clear()
+
+    def test_widget_frame_framing_headers_on_prod_host(self):
+        r = self.client.get("/widget-frame", headers=self._HEADERS)
+        self.assertEqual(r.status_code, 200, r.text)
+        # /widget-frame must NOT send X-Frame-Options: DENY (that would
+        # block the legitimate cross-site embed).
+        self.assertNotEqual(r.headers.get("x-frame-options"), "DENY")
+        csp = r.headers.get("content-security-policy", "")
+        # Valid frame-ancestors: 'self' + the allowed (trailing-slash-stripped)
+        # widget origins — never '*', never 'none'.
+        self.assertIn("frame-ancestors 'self'", csp)
+        self.assertIn("'https://example.com'", csp)
+        self.assertIn("'https://www.example.com'", csp)
+        self.assertNotIn("frame-ancestors 'none'", csp)
+        self.assertNotIn("frame-ancestors *", csp)
+        # connect-src allows the widget's own websocket + config fetch.
+        self.assertIn("wss:", csp)
+        self.assertIn("https:", csp)
+
+    def test_admin_pages_keep_deny(self):
+        # DENY stays on the non-widget admin surfaces.
+        for path in ("/login", "/health"):
+            r = self.client.get(path, headers=self._HEADERS, follow_redirects=False)
+            self.assertEqual(r.headers.get("x-frame-options"), "DENY")
+
+    def test_widget_frame_turnstile_csp_when_enabled(self):
+        # When Turnstile is configured the frame CSP additionally permits the
+        # Cloudflare challenge domain (script/frame/img/connect sources).
+        saved = os.environ.get("TURNSTILE_SECRET_KEY")
+        os.environ["TURNSTILE_SECRET_KEY"] = "0xTEST.turnstile.secret"
+        try:
+            from app.config import get_settings
+
+            get_settings.cache_clear()
+            r = self.client.get("/widget-frame", headers=self._HEADERS)
+            csp = r.headers.get("content-security-policy", "")
+            self.assertIn("https://challenges.cloudflare.com", csp)
+        finally:
+            if saved is not None:
+                os.environ["TURNSTILE_SECRET_KEY"] = saved
+            else:
+                os.environ.pop("TURNSTILE_SECRET_KEY", None)
+            from app.config import get_settings
+
+            get_settings.cache_clear()
 
 
 if __name__ == "__main__":

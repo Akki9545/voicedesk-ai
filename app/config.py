@@ -87,6 +87,13 @@ class Settings(BaseModel):
     # Comma-separated allowed *embedding* site origins for the public widget
     # (never "*"). Empty => the public widget is disabled (fail-closed).
     widget_allowed_origins: str = Field(default="")
+    # Public canonical origin (scheme://host, no path) of this deployment,
+    # e.g. https://voicedesk-ai-production.up.railway.app. Used by the
+    # GET /widget.js server to inject the embed's public root so the 1-line
+    # script points its iframe/API calls at the deployed origin instead of
+    # whatever host the browser sees. Leave empty to fall back to deriving
+    # the origin from each request's Host + X-Forwarded-Proto headers.
+    public_base_url: str = Field(default="")
     # Hard server-side call cap for public widget sessions (seconds). The UI
     # gets a gentle wrap-up a few seconds earlier and the pipeline is torn down
     # at this limit so no extra API billing occurs.
@@ -222,6 +229,7 @@ def get_settings() -> Settings:
         deepgram_model=_env("DEEPGRAM_MODEL", "nova-3") or "nova-3",
         deepgram_language=_env("DEEPGRAM_LANGUAGE", "hi") or "hi",
         audio_sample_rate=int(_env("AUDIO_SAMPLE_RATE", "16000") or 16000),
+        public_base_url=(_env("PUBLIC_BASE_URL") or "").strip().rstrip("/"),
         widget_allowed_origins=_env("WIDGET_ALLOWED_ORIGINS") or "",
         widget_max_seconds=int(_env("WIDGET_MAX_SECONDS", "90") or 90),
         widget_max_concurrent=int(_env("WIDGET_MAX_CONCURRENT", "3") or 3),

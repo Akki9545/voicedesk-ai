@@ -12,9 +12,13 @@ floating "Talk to AI" voice receptionist. Every gate here is fail-closed:
   validates + consumes the token exactly once and enforces the hard
   server-side call cap (``WIDGET_MAX_SECONDS``, capped at 90s).
 * ``GET /widget.js`` / ``GET /widget-frame`` — the 1-line embed script and
-  its sandboxed iframe UI. Only ``/widget-frame`` may be framed, and only
-  by the allowed origins (dynamic ``Content-Security-Policy:
-  frame-ancestors``). Everything else keeps ``X-Frame-Options: DENY``.
+  its isolated iframe UI. ``/widget.js`` is rendered per request: the
+  deployment's public origin (from ``PUBLIC_BASE_URL`` or the request's
+  ``Host`` / ``X-Forwarded-Proto`` / ``X-Forwarded-Host`` headers, never a
+  loopback address) is injected into the static template so customer-site
+  browsers call back into the right server. Only ``/widget-frame`` may be
+  framed, and only by the allowed origins (dynamic ``Content-Security-Policy:
+  frame-ancestors``); everything else keeps ``X-Frame-Options: DENY``.
 
 No value in this module ever weakens the admin session cookie, the admin
 dashboard APIs, or the Sarvam inbound webhook.
@@ -51,6 +55,77 @@ def origin_is_allowed(origin: str | None, origins: set[str] | None = None) -> bo
 
 def normalize_origin(raw: str | None) -> str:
     return (raw or "").strip().rstrip("/")
+
+
+# Hosts that must NEVER be injected into the public embed script: a customer
+# browser can only reach a deployment via a routable hostname, so a loopback
+# value in the served /widget.js would guarantee the live "connection refused"
+# bug (e.g. the app's own container-local URL leaking through a proxy header).
+_FORBIDDEN_WIDGET_HOSTS = frozenset(
+    {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "0.0.0.0",
+        "[::1]",
+        "[0.0.0.0]",
+    }
+)
+
+
+def _host_bare_name(host: str) -> str:
+    """``host`` without an optional ``:port`` suffix (IPv6 literals keep ``[]``)."""
+    if "[" in host:
+        # Bracketed IPv6 literal such as [::1] or [::1]:8000 — match the full
+        # literal so a port suffix does not mask it.
+        return host
+    return host.rsplit(":", 1)[0] if ":" in host else host
+
+
+def widget_public_root(request_headers: Any) -> str:
+    """The public origin the served ``/widget.js`` embed must call back into.
+
+    Resolution order (first usable source, never a loopback/localhost host):
+
+      1. ``Settings.public_base_url`` (``PUBLIC_BASE_URL``) when set — the
+         deployment's canonical public origin;
+      2. the request's ``X-Forwarded-Host`` first entry (trusted-proxy
+         deployments) or, failing that, the plain ``Host`` header;
+      3. the scheme: forced ``https`` for any non-localhost host (the embed
+         is always served to public sites), unless ``X-Forwarded-Proto`` is
+         explicitly ``http``.
+
+    If every source is empty or resolves to a forbidden loopback host,
+    ``""`` is returned: the client script then derives the origin from the
+    ``<script>`` tag URL itself instead of hardcoding a dead loopback
+    address (the live ``127.0.0.1:8000 ERR_CONNECTION_REFUSED`` bug).
+    """
+    s = get_settings()
+    candidate = normalize_origin(s.public_base_url)
+    if candidate:
+        bare = _host_bare_name(candidate.split("://", 1)[-1])
+        if bare.lower() not in _FORBIDDEN_WIDGET_HOSTS:
+            return candidate
+
+    # Public host: the front proxy's X-Forwarded-Host (first entry) wins over
+    # the raw Host, which may be the backend container's loopback address.
+    host = ""
+    fwd_host = (request_headers.get("x-forwarded-host") or "").strip()
+    if fwd_host:
+        host = fwd_host.split(",")[0].strip()
+    if not host:
+        host = (request_headers.get("host") or "").strip()
+    if not host:
+        return ""
+    bare = _host_bare_name(host)
+    if bare.lower() in _FORBIDDEN_WIDGET_HOSTS:
+        # A local dev/loopback Host must not leak into the embed script;
+        # fall through so the client derives the origin from the script URL.
+        return ""
+    fwd_proto = (request_headers.get("x-forwarded-proto") or "").strip().lower()
+    # Force https for non-localhost hosts; honor an explicit http override.
+    scheme = "http" if fwd_proto == "http" else "https"
+    return f"{scheme}://{host}"
 
 
 # ---------------------------------------------------------------------------
@@ -249,6 +324,7 @@ __all__ = [
     "origin_is_allowed",
     "validate_widget_token",
     "widget_allowed_origins",
+    "widget_public_root",
     "widget_config_admin",
     "widget_config_public",
     "widget_token_response_payload",

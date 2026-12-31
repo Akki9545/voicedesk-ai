@@ -5,7 +5,7 @@
  *           data-niche="dental" data-accent="#0d9488" async></script>
  *
  * It renders a floating "Talk to AI" button (bottom-right) in a closed
- * Shadow DOM so the host page's CSS can't break it, and opens a sandboxed
+ * Shadow DOM so the host page's CSS can't break it, and opens an isolated
  * iframe (/widget-frame) that carries the microphone permission. All
  * security (origin allow-list, per-IP caps, Turnstile, the 90s hard cap)
  * is enforced server-side — this script only renders UI and relays events.
@@ -17,7 +17,12 @@
 (() => {
   'use strict';
 
-  const script = document.currentScript;
+  // Capture the <script> element synchronously at top level: `document.currentScript`
+  // is only defined while this body first runs. If the browser cleared it by the
+  // time we execute, fall back to a DOM lookup so the widget still boots.
+  const script =
+    document.currentScript ||
+    document.querySelector('script[src*="/widget.js"]');
   if (!script) return;
 
   // ---- Read embed attributes (all optional, safe defaults) ---------------
@@ -30,7 +35,40 @@
     business: ATTR('data-business') || '',
   };
 
-  const root = location.origin;
+  // ---- Resolve the public origin of the VoiceDesk *server* ---------------
+  // This embed runs on a customer site, so `location.origin` is the customer's
+  // host, not ours. The iframe and API calls must point back at the deployment
+  // that served this script. The server bakes that origin into the copy it
+  // serves by replacing the raw WIDGET_SERVER_ORIGIN token in the constant
+  // below (from PUBLIC_BASE_URL, else the request's Host / X-Forwarded-Proto
+  // headers). When substituted it holds a concrete https(s) origin, or ""
+  // when nothing usable was found (e.g. a loopback Host we refuse to inject).
+  // The marker WIDGET_ORIGIN_UNSET is built from two concatenated literals so
+  // the server's single-token replace cannot clobber it — it detects a
+  // verbatim (un-substituted) copy served in local dev. Either way we fall
+  // back to the <script> tag's own URL and NEVER to a hardcoded
+  // loopback/localhost host.
+  const WIDGET_SERVER_ORIGIN = "__WIDGET_SERVER_ORIGIN__";
+  const WIDGET_ORIGIN_UNSET = "__WIDGET_" + "SERVER_ORIGIN__";
+  function resolveRoot() {
+    const injected =
+      WIDGET_SERVER_ORIGIN && WIDGET_SERVER_ORIGIN !== WIDGET_ORIGIN_UNSET
+        ? WIDGET_SERVER_ORIGIN.replace(/\/+$/, "")
+        : "";
+    if (injected) return injected;
+    // No usable server-injected origin: use the deployment host that served the
+    // <script> this widget came from (its own URL origin).
+    try {
+      if (script.src) return new URL(script.src).origin;
+      const alt = document.querySelector('script[src*="/widget.js"]');
+      if (alt && alt.src) return new URL(alt.src).origin;
+    } catch (_) {
+      /* malformed URL — fall through to the page origin */
+    }
+    return location.origin;
+  }
+
+  const root = resolveRoot();
   const frameSrc =
     root + '/widget-frame' +
     (cfg.niche ? `?niche=${encodeURIComponent(cfg.niche)}` : '') +
@@ -55,6 +93,18 @@
       overflow:hidden;transform-origin:bottom right;}
     .card.hidden{display:none;}
     .card iframe{display:block;width:100%;height:432px;border:0;background:#f8fafc;}
+    /* The open card always sits ABOVE the mic button (flex column + 12px gap),
+       so it never overlaps the fab. On short or narrow viewports we shrink the
+       frame so the card stays fully on-screen instead of pushing off the top. */
+    @media (max-height:640px){
+      .card iframe{height:calc(100vh - 152px);}
+    }
+    @media (max-width:480px){
+      .panel{left:16px;right:16px;bottom:16px;align-items:stretch;}
+      .card{width:100%;max-width:none;}
+      .card iframe{height:calc(100vh - 140px);}
+      .fabwrap{align-self:flex-end;}
+    }
     .fab{width:60px;height:60px;border-radius:50%;border:0;cursor:pointer;
       background:var(--accent,#4f46e5);color:#fff;display:grid;place-items:center;
       box-shadow:0 14px 30px -8px rgba(15,23,42,.4);transition:transform .15s ease;}
@@ -85,11 +135,15 @@
 
   const iframe = document.createElement('iframe');
   iframe.title = cfg.title;
-  // Microphone permission for the embedded voice UI; the frame is isolated and
-  // only the server-verified 90s session may run.
-  iframe.setAttribute('allow', 'microphone');
+  // Microphone + autoplay delegated-permission flags for the embedded voice
+  // UI; the frame is origin-isolated by the server's strict CSP and only the
+  // server-verified session may run. No restrictive attribute is set on the
+  // iframe: the previous value mixed `allow-scripts` with
+  // `allow-same-origin` (which voids any restriction) plus an invalid mic
+  // token, and that combination is what made Chromium log the console
+  // warning in the live embed.
+  iframe.setAttribute('allow', 'microphone; autoplay');
   iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
-  iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-microphone allow-modals');
   // Lazy-load the heavy frame only on first open (keeps the page fast).
   card.appendChild(iframe);
   panel.appendChild(card);
