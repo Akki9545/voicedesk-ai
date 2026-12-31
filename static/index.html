@@ -967,12 +967,87 @@
       border-color: var(--warning-border);
       color: var(--warning-text);
     }
-    .status-select[data-status="converted"] {
+    .status-select[data-status="converted"],
+    .status-select[data-status="booked"] {
       background: var(--success-soft);
       border-color: var(--success-border);
       color: var(--success-text);
     }
+    .status-select[data-status="closed"] {
+      background: var(--neutral-soft);
+      border-color: var(--neutral-border);
+      color: var(--neutral-text);
+    }
     .status-select option { background: var(--surface); color: var(--text); }
+
+    .lead-score-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 4px;
+    }
+    .score-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 8px;
+      border-radius: var(--radius-full);
+      border: 1px solid transparent;
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      line-height: 1.45;
+      white-space: nowrap;
+    }
+    .score-badge-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .score-badge.is-hot {
+      background: #fff1f2;
+      border-color: #fecdd3;
+      color: #c2410c;
+    }
+    .score-badge.is-hot .score-badge-dot { background: #ef4444; }
+    .score-badge.is-warm {
+      background: var(--warning-soft);
+      border-color: var(--warning-border);
+      color: var(--warning-text);
+    }
+    .score-badge.is-warm .score-badge-dot { background: #f59e0b; }
+    .score-badge.is-cold {
+      background: var(--neutral-soft);
+      border-color: var(--border-strong);
+      color: var(--text-secondary);
+    }
+    .score-badge.is-cold .score-badge-dot { background: #64748b; }
+    .score-badge.is-spam {
+      background: var(--neutral-soft);
+      border-color: var(--border);
+      color: var(--text-muted);
+    }
+    [data-theme="dark"] .score-badge.is-hot {
+      background: rgba(239, 68, 68, 0.16);
+      border-color: rgba(249, 115, 22, 0.36);
+      color: #fdba74;
+    }
+    [data-theme="dark"] .score-badge.is-hot .score-badge-dot { background: #f97316; }
+
+    .cell-ai-summary {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-top: 3px;
+      max-width: 280px;
+      line-height: 1.4;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
 
     .hook-cell {
       display: flex;
@@ -2232,6 +2307,131 @@
       color: var(--warning-text);
     }
 
+    /* Phase 3B: Quick-Reply Chips Preview & Client Portal Access Box */
+    .chips-preview {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 6px;
+    }
+    .chip-preview-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 9px;
+      border-radius: var(--radius-full);
+      background: var(--primary-soft);
+      color: var(--primary-text);
+      border: 1px solid rgba(79, 70, 229, 0.22);
+      font-size: 11.5px;
+      font-weight: 600;
+      max-width: 220px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    [data-theme="dark"] .chip-preview-pill {
+      border-color: rgba(129, 140, 248, 0.34);
+    }
+    .chip-preview-warn {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--warning-text);
+    }
+
+    .portal-access-box {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      padding: 14px;
+      border-radius: var(--radius-md);
+      background: var(--surface-sunken);
+      border: 1px solid var(--border);
+    }
+    .portal-access-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .portal-access-title-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .portal-access-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .portal-access-title svg {
+      width: 14px;
+      height: 14px;
+      color: var(--primary-text);
+      flex-shrink: 0;
+    }
+    .portal-access-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .portal-toggle-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .portal-toggle-text {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+    .portal-pin-display {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--success-soft);
+      border: 1px solid var(--success-border);
+    }
+    .portal-pin-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .portal-pin-caption {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--success-text);
+    }
+    .portal-pin-value {
+      font-family: var(--font-mono);
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: 0.24em;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.2;
+    }
+    .portal-access-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn-portal-disabled {
+      opacity: 0.5;
+      pointer-events: none;
+    }
+
     /* Spinner */
     .spin {
       animation: spin 0.8s linear infinite;
@@ -2619,9 +2819,9 @@
                   <tr>
                     <th>Business / Niche</th>
                     <th>Name &amp; Phone</th>
-                    <th>Requirement</th>
+                    <th>Score &amp; AI Summary</th>
                     <th>Preferred Slot</th>
-                    <th>Lead Status</th>
+                    <th>Status</th>
                     <th>Webhook Status</th>
                     <th>Actions</th>
                   </tr>
@@ -3141,6 +3341,52 @@
           </div>
 
           <div class="field">
+            <label for="clientQuickChips">Quick-Reply Chips <span style="font-weight:400;color:var(--text-muted);">(optional, max 3)</span></label>
+            <input type="text" class="input" id="clientQuickChips" maxlength="200" placeholder="Book Appointment, Check Pricing, Clinic Timings" />
+            <div class="chips-preview hidden" id="clientQuickChipsPreview" aria-live="polite"></div>
+            <span class="field-hint">Comma-separated starter buttons (max 3) shown inside the chat widget. Leave blank to use niche defaults.</span>
+          </div>
+
+          <div class="portal-access-box hidden" id="clientPortalBox">
+            <div class="portal-access-head">
+              <div class="portal-access-title-wrap">
+                <span class="portal-access-title">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                  </svg>
+                  Client Portal Access
+                </span>
+                <span class="portal-access-sub" id="editPortalPinState">No PIN generated yet</span>
+              </div>
+              <div class="portal-toggle-inline">
+                <span class="portal-toggle-text" id="editPortalToggleLabel">Enable Client Portal</span>
+                <button
+                  type="button"
+                  class="toggle-switch"
+                  id="clientPortalToggle"
+                  role="switch"
+                  aria-checked="true"
+                  aria-label="Enable Client Portal"
+                ></button>
+              </div>
+            </div>
+
+            <div class="portal-pin-display hidden" id="portalPinRevealBox" role="status" aria-live="polite">
+              <div class="portal-pin-meta">
+                <span class="portal-pin-caption">New 6-digit PIN (shown once — copy now)</span>
+                <span class="portal-pin-value" id="portalPinValue">000000</span>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="copyPortalPinBtn">Copy PIN</button>
+            </div>
+
+            <div class="portal-access-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="generatePortalPinBtn">Generate / Reset 6-Digit PIN</button>
+              <button type="button" class="btn btn-whatsapp btn-sm" id="copyPortalWaBtn">Copy Portal Login for WhatsApp</button>
+              <a class="btn btn-ghost btn-sm" id="editOpenPortalLink" href="#" target="_blank" rel="noopener noreferrer">Open Portal ↗</a>
+            </div>
+          </div>
+
+          <div class="field">
             <label for="clientWebhookUrl">Webhook URL <span style="font-weight:400;color:var(--text-muted);">(optional)</span></label>
             <div class="input-with-action">
               <input type="url" class="input" id="clientWebhookUrl" maxlength="2048" placeholder="https://your-crm.com/api/voice-leads" />
@@ -3197,6 +3443,45 @@
             <div class="ready-link-box">
               <input type="text" class="input" id="readyDemoUrl" readonly aria-label="Demo page URL" />
               <button type="button" class="btn btn-whatsapp" id="copyReadyDemoBtn">Copy WhatsApp Demo Link</button>
+            </div>
+          </div>
+
+          <div class="portal-access-box" id="readyPortalBox">
+            <div class="portal-access-head">
+              <div class="portal-access-title-wrap">
+                <span class="portal-access-title">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                  </svg>
+                  Client Portal Access
+                </span>
+                <span class="portal-access-sub" id="readyPortalPinState">Generate a 6-digit PIN to share portal access</span>
+              </div>
+              <div class="portal-toggle-inline">
+                <span class="portal-toggle-text" id="readyPortalToggleLabel">Enable Client Portal</span>
+                <button
+                  type="button"
+                  class="toggle-switch"
+                  id="readyPortalToggle"
+                  role="switch"
+                  aria-checked="true"
+                  aria-label="Enable Client Portal"
+                ></button>
+              </div>
+            </div>
+
+            <div class="portal-pin-display hidden" id="readyPortalPinRevealBox" role="status" aria-live="polite">
+              <div class="portal-pin-meta">
+                <span class="portal-pin-caption">New 6-digit PIN (shown once — copy now)</span>
+                <span class="portal-pin-value" id="readyPortalPinValue">000000</span>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="readyCopyPortalPinBtn">Copy PIN</button>
+            </div>
+
+            <div class="portal-access-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="readyGeneratePortalPinBtn">Generate / Reset 6-Digit PIN</button>
+              <button type="button" class="btn btn-whatsapp btn-sm" id="readyCopyPortalWaBtn">Copy Portal Login for WhatsApp</button>
+              <a class="btn btn-ghost btn-sm" id="readyOpenPortalLink" href="#" target="_blank" rel="noopener noreferrer">Open Portal ↗</a>
             </div>
           </div>
         </div>
@@ -3491,10 +3776,28 @@
         return `<span class="pill pill-neutral">Not Configured</span>`;
       }
 
+      function normalizePipelineStatus(status, legacyStatus) {
+        const s = String(status || '').trim().toLowerCase();
+        if (s === 'new' || s === 'contacted' || s === 'booked' || s === 'closed') return s;
+        const ls = String(legacyStatus || '').trim().toLowerCase();
+        if (ls === 'converted') return 'booked';
+        if (ls === 'contacted') return 'contacted';
+        return 'new';
+      }
+
+      function leadScoreBadgeHtml(score) {
+        const s = String(score || 'warm').trim().toLowerCase();
+        const key = (s === 'hot' || s === 'warm' || s === 'cold' || s === 'spam') ? s : 'warm';
+        const dot = key === 'spam' ? '' : '<span class="score-badge-dot" aria-hidden="true"></span>';
+        return `<span class="score-badge is-${key}">${dot}${escapeHtml(key.toUpperCase())}</span>`;
+      }
+
       function leadStatusPillHtml(status) {
         const s = String(status || 'new').toLowerCase();
         if (s === 'converted') return '<span class="pill pill-success">Converted</span>';
+        if (s === 'booked') return '<span class="pill pill-success">Booked</span>';
         if (s === 'contacted') return '<span class="pill pill-warning">Contacted</span>';
+        if (s === 'closed') return '<span class="pill pill-neutral">Closed</span>';
         return '<span class="pill pill-info">New</span>';
       }
 
@@ -3513,6 +3816,13 @@
         clients: [],
         editingClientSlug: null,
         editingClientSavedWebhook: '',
+        editingPortalEnabled: true,
+        editingPortalHasPin: false,
+        editingPortalUrl: '',
+        editingPortalPinRevealed: '',
+        readyPortalPinRevealed: '',
+        generatingPortalPin: false,
+        togglingReadyPortal: false,
         deletingClient: null,
         readyClient: null,
         savingClient: false,
@@ -3814,7 +4124,7 @@
                 <div class="recent-sub">${escapeHtml(detail)}</div>
               </div>
               <div class="recent-right">
-                ${leadStatusPillHtml(l.lead_status)}
+                ${leadStatusPillHtml(normalizePipelineStatus(l.status, l.lead_status))}
                 <span class="recent-time">${escapeHtml(formatDateTime(l.created_at))}</span>
               </div>
             </div>`;
@@ -3858,6 +4168,115 @@
         if (safeApiUrl) return safeApiUrl;
         const slug = encodeURIComponent(String((client && client.slug) || '').trim());
         return `${location.origin}/demo/${slug}`;
+      }
+
+      function getClientPortalUrl(client) {
+        const safeApiUrl = safeHttpOrRelativeUrl(client && client.portal_url);
+        if (safeApiUrl) return safeApiUrl;
+        const slug = encodeURIComponent(String((client && client.slug) || '').trim());
+        return `${location.origin}/portal/${slug}`;
+      }
+
+      function formatQuickChipsForInput(raw) {
+        return String(raw || '')
+          .split(',')
+          .map(s => s.trim())
+          .filter(Boolean)
+          .slice(0, 3)
+          .join(', ');
+      }
+
+      function renderQuickChipsPreview() {
+        const box = $('clientQuickChipsPreview');
+        if (!box) return;
+        const raw = $('clientQuickChips').value || '';
+        const parts = raw.split(',').map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+        if (!parts.length) {
+          box.innerHTML = '';
+          box.classList.add('hidden');
+          return;
+        }
+        const shown = parts.slice(0, 3).map(p => p.slice(0, 48).trim());
+        const pills = shown.map(ch => `<span class="chip-preview-pill">${escapeHtml(ch)}</span>`).join('');
+        const warn = parts.length > 3 ? '<span class="chip-preview-warn">Only first 3 chips will be saved.</span>' : '';
+        box.innerHTML = `${pills}${warn}`;
+        box.classList.remove('hidden');
+      }
+
+      function buildPortalWhatsAppMessage(businessName, portalUrl, pin) {
+        const biz = String(businessName || 'your business').trim();
+        const url = String(portalUrl || '').trim();
+        const lines = [
+          `Hi! Your ${biz} Leads Portal is ready.`,
+          `Portal Link: ${url}`,
+        ];
+        if (pin) {
+          lines.push(`6-Digit Login PIN: ${pin}`);
+        } else {
+          lines.push('Use your 6-digit Portal PIN to sign in.');
+        }
+        lines.push('You can view AI lead summaries, transcripts, and call/WhatsApp leads in 1 tap.');
+        return lines.join('\n');
+      }
+
+      function syncEditPortalUI() {
+        const enabled = Boolean(state.editingPortalEnabled);
+        const toggle = $('clientPortalToggle');
+        if (toggle) toggle.setAttribute('aria-checked', String(enabled));
+        const link = $('editOpenPortalLink');
+        if (link) {
+          const url = state.editingPortalUrl || (state.editingClientSlug ? `${location.origin}/portal/${encodeURIComponent(state.editingClientSlug)}` : '#');
+          link.href = url;
+          link.classList.toggle('btn-portal-disabled', !enabled);
+          link.title = enabled ? 'Open Client Portal in a new tab' : 'Enable Client Portal and save changes to access';
+        }
+        const statusEl = $('editPortalPinState');
+        if (statusEl) {
+          if (state.editingPortalPinRevealed) {
+            statusEl.textContent = enabled ? 'Portal enabled · New PIN ready to share' : 'Portal disabled (save after enabling) · New PIN generated';
+          } else if (state.editingPortalHasPin) {
+            statusEl.textContent = enabled ? 'Portal enabled · PIN configured (click reset to view a new PIN)' : 'Portal disabled · PIN configured';
+          } else {
+            statusEl.textContent = 'No 6-digit PIN generated yet';
+          }
+        }
+        const revealBox = $('portalPinRevealBox');
+        if (revealBox) {
+          const showPin = Boolean(state.editingPortalPinRevealed);
+          revealBox.classList.toggle('hidden', !showPin);
+          if (showPin) $('portalPinValue').textContent = state.editingPortalPinRevealed;
+        }
+      }
+
+      function syncReadyPortalUI() {
+        const client = state.readyClient;
+        if (!client) return;
+        const enabled = client.portal_enabled === undefined ? true : Boolean(client.portal_enabled);
+        const toggle = $('readyPortalToggle');
+        if (toggle) toggle.setAttribute('aria-checked', String(enabled));
+        const link = $('readyOpenPortalLink');
+        const url = getClientPortalUrl(client);
+        if (link) {
+          link.href = url;
+          link.classList.toggle('btn-portal-disabled', !enabled);
+          link.title = enabled ? 'Open Client Portal in a new tab' : 'Enable Client Portal to open';
+        }
+        const statusEl = $('readyPortalPinState');
+        if (statusEl) {
+          if (state.readyPortalPinRevealed) {
+            statusEl.textContent = enabled ? 'Portal enabled · New PIN ready to share' : 'Portal disabled · New PIN generated';
+          } else if (client.has_portal_pin) {
+            statusEl.textContent = enabled ? 'Portal enabled · PIN configured' : 'Portal disabled · PIN configured';
+          } else {
+            statusEl.textContent = 'Generate a 6-digit PIN to share portal access';
+          }
+        }
+        const revealBox = $('readyPortalPinRevealBox');
+        if (revealBox) {
+          const showPin = Boolean(state.readyPortalPinRevealed);
+          revealBox.classList.toggle('hidden', !showPin);
+          if (showPin) $('readyPortalPinValue').textContent = state.readyPortalPinRevealed;
+        }
       }
 
       function normalizeClientNicheId(raw) {
@@ -3968,6 +4387,8 @@
           const leadCount = Number(c.lead_count || 0);
           const maxSeconds = Number(c.max_seconds || 60);
           const demoUrl = getClientDemoUrl(c);
+          const portalUrl = getClientPortalUrl(c);
+          const portalEnabled = c.portal_enabled === undefined ? true : Boolean(c.portal_enabled);
           const limitMins = c.monthly_voice_limit_mins === null || c.monthly_voice_limit_mins === undefined
             ? 150
             : Math.max(0, Number(c.monthly_voice_limit_mins));
@@ -4058,6 +4479,9 @@
                   </button>
                   <a href="${escapeHtml(demoUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" title="Open live preview demo in a new tab">
                     Open Demo ↗
+                  </a>
+                  <a href="${escapeHtml(portalUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm${portalEnabled ? '' : ' btn-portal-disabled'}" title="${portalEnabled ? 'Open private Client Leads Portal' : 'Client portal is disabled — enable it in Edit'}"${portalEnabled ? '' : ' aria-disabled="true" tabindex="-1"'}>
+                    Portal ↗
                   </a>
                   <button type="button" class="btn btn-whatsapp btn-sm copy-client-demo-btn" data-slug="${escapeHtml(c.slug)}" title="Copy demo URL for WhatsApp pitching">
                     Copy Demo Link
@@ -4168,6 +4592,11 @@
         state.autofillSeq += 1;
         state.editingClientSlug = null;
         state.editingClientSavedWebhook = '';
+        state.editingPortalEnabled = true;
+        state.editingPortalHasPin = false;
+        state.editingPortalUrl = '';
+        state.editingPortalPinRevealed = '';
+        state.readyPortalPinRevealed = '';
         state.readyClient = null;
         setClientFormError('');
         setAutofillLoading(false);
@@ -4178,6 +4607,7 @@
         $('saveClientBtn').textContent = 'Create Client';
         $('clientSlugReadonlyWrap').classList.add('hidden');
         $('clientUsageResetRow').classList.add('hidden');
+        $('clientPortalBox').classList.add('hidden');
         $('testClientWebhookBtn').classList.add('hidden');
         $('clientBusinessName').value = '';
         $('clientAllowedOrigins').value = '';
@@ -4190,6 +4620,8 @@
         $('clientMonthlyVoiceLimit').value = '150';
         $('clientNotifyPhone').value = '';
         $('clientSystemPrompt').value = '';
+        $('clientQuickChips').value = '';
+        renderQuickChipsPreview();
         $('clientWebhookUrl').value = '';
         showClientModalPanel('form');
         $('clientModalBackdrop').classList.add('open');
@@ -4202,6 +4634,11 @@
         state.autofillSeq += 1;
         state.editingClientSlug = client.slug;
         state.editingClientSavedWebhook = String(client.webhook_url || '').trim();
+        state.editingPortalEnabled = client.portal_enabled === undefined ? true : Boolean(client.portal_enabled);
+        state.editingPortalHasPin = Boolean(client.has_portal_pin);
+        state.editingPortalUrl = getClientPortalUrl(client);
+        state.editingPortalPinRevealed = '';
+        state.readyPortalPinRevealed = '';
         state.readyClient = null;
         setClientFormError('');
         setAutofillLoading(false);
@@ -4213,9 +4650,11 @@
         $('clientSlugReadonly').textContent = client.slug;
         $('clientSlugReadonlyWrap').classList.remove('hidden');
         $('clientUsageResetRow').classList.remove('hidden');
+        $('clientPortalBox').classList.remove('hidden');
         $('resetVoiceUsageBtn').disabled = false;
         $('resetVoiceUsageBtn').textContent = 'Reset Monthly Usage';
         updateModalUsageResetSummary(client);
+        syncEditPortalUI();
         $('testClientWebhookBtn').classList.remove('hidden');
         $('clientBusinessName').value = client.business_name || '';
         $('clientAllowedOrigins').value = client.allowed_origins || '';
@@ -4232,6 +4671,8 @@
         $('clientMonthlyVoiceLimit').value = String(limitVal);
         $('clientNotifyPhone').value = client.notify_phone || '';
         $('clientSystemPrompt').value = client.system_prompt || '';
+        $('clientQuickChips').value = formatQuickChipsForInput(client.quick_chips);
+        renderQuickChipsPreview();
         $('clientWebhookUrl').value = client.webhook_url || '';
         showClientModalPanel('form');
         $('clientModalBackdrop').classList.add('open');
@@ -4249,11 +4690,14 @@
         $('clientModalBackdrop').setAttribute('aria-hidden', 'true');
         state.editingClientSlug = null;
         state.editingClientSavedWebhook = '';
+        state.editingPortalPinRevealed = '';
+        state.readyPortalPinRevealed = '';
         state.readyClient = null;
       }
 
       function showClientReadyState(client) {
         state.readyClient = client;
+        state.readyPortalPinRevealed = '';
         const modeMeta = getClientModeMeta(client.mode);
         const demoUrl = getClientDemoUrl(client);
         const originNote = client.allowed_origins
@@ -4265,6 +4709,7 @@
         $('readyEmbedCode').textContent = getClientEmbedCode(client);
         $('readyDemoUrl').value = demoUrl;
         $('openReadyDemoBtn').href = demoUrl;
+        syncReadyPortalUI();
         showClientModalPanel('ready');
       }
 
@@ -4303,6 +4748,149 @@
       });
       $('clientBrandColor').addEventListener('input', e => {
         syncBrandColorUI(e.target.value);
+      });
+      $('clientQuickChips').addEventListener('input', renderQuickChipsPreview);
+
+      async function generatePortalPinForSlug({ slug, triggerBtn, onSuccess }) {
+        if (!slug || state.generatingPortalPin) return;
+        state.generatingPortalPin = true;
+        const prevText = triggerBtn.textContent;
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = 'Generating…';
+        try {
+          const res = await apiJson(`/api/clients/${encodeURIComponent(slug)}/portal-pin`, {
+            method: 'POST',
+          });
+          const pin = String((res && res.pin) || '');
+          const portalUrl = String((res && res.portal_url) || `${location.origin}/portal/${encodeURIComponent(slug)}`);
+          const idx = state.clients.findIndex(c => c.slug === slug);
+          if (idx >= 0) {
+            state.clients[idx].has_portal_pin = true;
+            state.clients[idx].portal_url = portalUrl;
+          }
+          onSuccess(pin, portalUrl);
+          showToast('success', 'New 6-digit PIN ready', 'Copy and share it with the client on WhatsApp — it is shown once.');
+        } catch (err) {
+          showToast('error', 'Could not generate PIN', err.message || 'Please try again.');
+        } finally {
+          state.generatingPortalPin = false;
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = prevText;
+        }
+      }
+
+      $('clientPortalToggle').addEventListener('click', () => {
+        state.editingPortalEnabled = !state.editingPortalEnabled;
+        syncEditPortalUI();
+      });
+
+      $('generatePortalPinBtn').addEventListener('click', () => {
+        const slug = state.editingClientSlug;
+        generatePortalPinForSlug({
+          slug,
+          triggerBtn: $('generatePortalPinBtn'),
+          onSuccess: (pin, portalUrl) => {
+            state.editingPortalHasPin = true;
+            state.editingPortalPinRevealed = pin;
+            state.editingPortalUrl = portalUrl;
+            syncEditPortalUI();
+          },
+        });
+      });
+
+      $('copyPortalPinBtn').addEventListener('click', async () => {
+        if (!state.editingPortalPinRevealed) return;
+        const ok = await copyText(state.editingPortalPinRevealed);
+        showToast(ok ? 'success' : 'error', ok ? 'PIN copied' : 'Copy failed', ok ? '6-digit portal PIN copied to clipboard.' : 'Please copy the PIN manually.');
+      });
+
+      $('copyPortalWaBtn').addEventListener('click', async () => {
+        if (!state.editingClientSlug) return;
+        const pin = state.editingPortalPinRevealed;
+        if (!pin && !state.editingPortalHasPin) {
+          showToast('warning', 'Generate a PIN first', 'Click "Generate / Reset 6-Digit PIN" to include the login PIN in your WhatsApp message.');
+          return;
+        }
+        const biz = $('clientBusinessName').value.trim() || state.editingClientSlug;
+        const url = state.editingPortalUrl || `${location.origin}/portal/${encodeURIComponent(state.editingClientSlug)}`;
+        const msg = buildPortalWhatsAppMessage(biz, url, pin);
+        const ok = await copyText(msg);
+        showToast(
+          ok ? 'success' : 'error',
+          ok ? 'Portal login copied' : 'Copy failed',
+          ok
+            ? (pin ? 'Ready to paste into WhatsApp with link & 6-digit PIN.' : 'Portal link copied. Generate a new PIN if the client needs a reset.')
+            : 'Please copy manually.'
+        );
+      });
+
+      $('readyPortalToggle').addEventListener('click', async () => {
+        const client = state.readyClient;
+        if (!client || state.togglingReadyPortal) return;
+        const prev = client.portal_enabled === undefined ? true : Boolean(client.portal_enabled);
+        const next = !prev;
+        state.togglingReadyPortal = true;
+        client.portal_enabled = next ? 1 : 0;
+        syncReadyPortalUI();
+        try {
+          const updated = await apiJson(`/api/clients/${encodeURIComponent(client.slug)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ portal_enabled: next ? 1 : 0 }),
+          });
+          state.readyClient = updated;
+          const idx = state.clients.findIndex(c => c.slug === client.slug);
+          if (idx >= 0) state.clients[idx] = updated;
+          renderClientsGrid();
+          syncReadyPortalUI();
+          showToast('info', next ? 'Client Portal Enabled' : 'Client Portal Disabled', `${updated.business_name} portal access updated.`);
+        } catch (err) {
+          client.portal_enabled = prev ? 1 : 0;
+          syncReadyPortalUI();
+          showToast('error', 'Could not update portal status', err.message || 'Please try again.');
+        } finally {
+          state.togglingReadyPortal = false;
+        }
+      });
+
+      $('readyGeneratePortalPinBtn').addEventListener('click', () => {
+        if (!state.readyClient) return;
+        generatePortalPinForSlug({
+          slug: state.readyClient.slug,
+          triggerBtn: $('readyGeneratePortalPinBtn'),
+          onSuccess: (pin, portalUrl) => {
+            state.readyClient.has_portal_pin = true;
+            state.readyClient.portal_url = portalUrl;
+            state.readyPortalPinRevealed = pin;
+            syncReadyPortalUI();
+          },
+        });
+      });
+
+      $('readyCopyPortalPinBtn').addEventListener('click', async () => {
+        if (!state.readyPortalPinRevealed) return;
+        const ok = await copyText(state.readyPortalPinRevealed);
+        showToast(ok ? 'success' : 'error', ok ? 'PIN copied' : 'Copy failed', ok ? '6-digit portal PIN copied to clipboard.' : 'Please copy the PIN manually.');
+      });
+
+      $('readyCopyPortalWaBtn').addEventListener('click', async () => {
+        const client = state.readyClient;
+        if (!client) return;
+        const pin = state.readyPortalPinRevealed;
+        if (!pin && !client.has_portal_pin) {
+          showToast('warning', 'Generate a PIN first', 'Click "Generate / Reset 6-Digit PIN" before copying the WhatsApp login message.');
+          return;
+        }
+        const url = getClientPortalUrl(client);
+        const msg = buildPortalWhatsAppMessage(client.business_name, url, pin);
+        const ok = await copyText(msg);
+        showToast(
+          ok ? 'success' : 'error',
+          ok ? 'Portal login copied' : 'Copy failed',
+          ok
+            ? (pin ? 'Ready to paste into WhatsApp with link & 6-digit PIN.' : 'Portal link copied. Generate a new PIN if needed.')
+            : 'Please copy manually.'
+        );
       });
 
       $('clientSearch').addEventListener('input', renderClientsGrid);
@@ -4480,10 +5068,14 @@
           monthly_voice_limit_mins: voiceLimitMins,
           notify_phone: notifyPhoneRaw,
           system_prompt: $('clientSystemPrompt').value,
+          quick_chips: $('clientQuickChips').value.trim(),
           webhook_url: $('clientWebhookUrl').value.trim(),
         };
 
         const isEdit = Boolean(state.editingClientSlug);
+        if (isEdit) {
+          payload.portal_enabled = state.editingPortalEnabled ? 1 : 0;
+        }
         const submitBtn = $('saveClientBtn');
         state.savingClient = true;
         submitBtn.disabled = true;
@@ -4712,9 +5304,11 @@
           const name = (l.name || '').trim() || 'Unnamed Caller';
           const phone = (l.phone || '').trim();
           const req = (l.requirement || '').trim() || '—';
+          const summary = (l.summary || '').trim();
           const notes = (l.notes || '').trim();
           const slot = (l.preferred_slot || '').trim() || '—';
-          const status = String(l.lead_status || 'new').toLowerCase();
+          const score = String(l.score || 'warm').trim().toLowerCase();
+          const status = normalizePipelineStatus(l.status, l.lead_status);
           const hookStatus = String(l.webhook_status || 'not_configured').toLowerCase();
           const notifyPhone = getClientNotifyPhone(l.client_id);
           const waForwardUrl = buildLeadForwardWhatsAppUrl(l, notifyPhone);
@@ -4741,8 +5335,12 @@
                     : ''}
               </td>
               <td>
-                <div class="cell-primary" style="font-weight:500;">${escapeHtml(req)}</div>
-                ${notes ? `<div class="cell-notes" title="${escapeHtml(notes)}">${escapeHtml(notes)}</div>` : ''}
+                <div class="lead-score-row">
+                  ${leadScoreBadgeHtml(score)}
+                  <span class="cell-primary" style="font-weight:600;">${escapeHtml(req)}</span>
+                </div>
+                ${summary ? `<div class="cell-ai-summary" title="${escapeHtml(summary)}">${escapeHtml(summary)}</div>` : ''}
+                ${notes ? `<div class="cell-notes" title="${escapeHtml(notes)}">Note: ${escapeHtml(notes)}</div>` : ''}
               </td>
               <td>
                 <div>${escapeHtml(slot)}</div>
@@ -4752,7 +5350,8 @@
                 <select class="status-select" data-lead-status-id="${escapeHtml(l.id)}" data-prev-status="${escapeHtml(status)}" data-status="${escapeHtml(status)}" aria-label="Lead status for ${escapeHtml(name)}">
                   <option value="new" ${status === 'new' ? 'selected' : ''}>New</option>
                   <option value="contacted" ${status === 'contacted' ? 'selected' : ''}>Contacted</option>
-                  <option value="converted" ${status === 'converted' ? 'selected' : ''}>Converted</option>
+                  <option value="booked" ${status === 'booked' ? 'selected' : ''}>Booked</option>
+                  <option value="closed" ${status === 'closed' ? 'selected' : ''}>Closed</option>
                 </select>
               </td>
               <td>
@@ -4793,13 +5392,15 @@
         sel.disabled = true;
         sel.setAttribute('data-status', next);
         try {
-          await apiJson(`/api/leads/${encodeURIComponent(leadId)}`, {
+          const updated = await apiJson(`/api/leads/${encodeURIComponent(leadId)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ lead_status: next }),
+            body: JSON.stringify({ status: next }),
           });
-          sel.dataset.prevStatus = next;
-          showToast('success', 'Status updated', `Lead marked as ${next.charAt(0).toUpperCase() + next.slice(1)}.`);
+          sel.dataset.prevStatus = (updated && updated.status) || next;
+          const row = lastLeads.find(item => item.id === leadId);
+          if (row) row.status = sel.dataset.prevStatus;
+          showToast('success', 'Status updated', `Lead marked as ${sel.dataset.prevStatus.charAt(0).toUpperCase() + sel.dataset.prevStatus.slice(1)}.`);
         } catch (err) {
           sel.value = prev;
           sel.setAttribute('data-status', prev);
@@ -4982,7 +5583,8 @@
                     Extracted Lead
                   </span>
                   <div style="display:flex;gap:6px;align-items:center;">
-                    ${leadStatusPillHtml(ld.lead_status)}
+                    ${leadScoreBadgeHtml(ld.score)}
+                    ${leadStatusPillHtml(normalizePipelineStatus(ld.status, ld.lead_status))}
                     ${webhookBadgeHtml(ld.webhook_status, ld.webhook_http_code)}
                   </div>
                 </div>
