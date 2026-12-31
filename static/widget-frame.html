@@ -393,6 +393,34 @@
       display: flex; align-items: center; gap: 7px; flex-shrink: 0;
       padding-top: 8px; border-top: 1px solid var(--border);
     }
+    .quick-chips {
+      display: flex; flex-wrap: wrap; gap: 6px;
+      padding: 2px 0 4px; flex-shrink: 0;
+    }
+    .quick-chips.hidden { display: none; }
+    .quick-chip {
+      appearance: none; -webkit-appearance: none;
+      border: 1px solid #c7d2fe;
+      background: #eef2ff;
+      color: var(--accent);
+      border-radius: 999px;
+      padding: 5px 10px;
+      font-family: var(--font);
+      font-size: 11.5px; font-weight: 600; line-height: 1.25;
+      cursor: pointer; max-width: 100%;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      transition: transform .12s ease, filter .14s ease, border-color .14s ease;
+    }
+    @supports (color: color-mix(in srgb, red, white)) {
+      .quick-chip {
+        border-color: color-mix(in srgb, var(--accent) 30%, #e2e8f0);
+        background: color-mix(in srgb, var(--accent) 8%, #ffffff);
+      }
+    }
+    .quick-chip:hover:not(:disabled) { filter: brightness(.97); transform: translateY(-1px); }
+    .quick-chip:active:not(:disabled) { transform: scale(.96); }
+    .quick-chip:disabled { opacity: .5; cursor: not-allowed; }
+    .quick-chip:focus-visible { outline: 2px solid rgba(99, 102, 241, .5); outline-offset: 2px; }
     .chat-input {
       flex: 1; min-width: 0; padding: 8px 11px;
       border-radius: 999px; border: 1px solid var(--border);
@@ -433,6 +461,8 @@
       .chat-input { font-size: 16px; padding: 9px 13px; }
       .chat-send-btn { width: 38px; height: 38px; }
       .chat-form { padding-top: 6px; }
+      .quick-chips { gap: 5px; padding: 1px 0 3px; }
+      .quick-chip { font-size: 11px; padding: 4px 9px; }
       .stage {
         flex: 0 0 auto; justify-content: flex-start;
         padding: 14px 0 10px; gap: 8px; min-height: 0;
@@ -450,6 +480,8 @@
       .orb-wave { height: 30px; gap: 4px; }
       .wbar { width: 4px; }
       .call-actions button { padding: 7px 18px; }
+      .quick-chips { gap: 4px; padding: 0 0 2px; }
+      .quick-chip { font-size: 11px; padding: 4px 8px; }
       .wf-footer { padding: 5px 12px; }
     }
 
@@ -552,6 +584,7 @@
         <div class="chat-messages" id="chatMessages" aria-live="polite">
           <div class="chat-empty" id="chatEmpty">Ask about timings, pricing, or book an appointment — in Hindi, Marathi, or English.</div>
         </div>
+        <div class="quick-chips" id="quickChips" role="group" aria-label="Quick reply suggestions">__WIDGET_QUICK_CHIPS_HTML__</div>
         <form class="chat-form" id="chatForm">
           <input type="text" id="chatInput" class="chat-input" placeholder="Type your message..." maxlength="2000" autocomplete="off" enterkeyhint="send" aria-label="Type your message" />
           <button type="submit" id="chatSendBtn" class="chat-send-btn" aria-label="Send message">
@@ -581,6 +614,12 @@
       CLIENT_DATA_RAW && typeof CLIENT_DATA_RAW === 'object'
         ? CLIENT_DATA_RAW
         : null;
+    const INITIAL_QUICK_CHIPS_RAW = "__WIDGET_QUICK_CHIPS__";
+    const INITIAL_QUICK_CHIPS = Array.isArray(INITIAL_QUICK_CHIPS_RAW)
+      ? INITIAL_QUICK_CHIPS_RAW.slice(0, 3)
+      : (CLIENT_DATA && Array.isArray(CLIENT_DATA.quick_chips)
+          ? CLIENT_DATA.quick_chips.slice(0, 3)
+          : []);
     const CLIENT_SLUG = (
       qs.get('client') ||
       qs.get('client_id') ||
@@ -623,6 +662,7 @@
       quotaNote: $('quotaNote'),
       voicePanel: $('voicePanel'), chatPanel: $('chatPanel'),
       chatMessages: $('chatMessages'), chatEmpty: $('chatEmpty'),
+      quickChips: $('quickChips'),
       chatForm: $('chatForm'), chatInput: $('chatInput'), chatSend: $('chatSendBtn'),
       lang: $('langSelect'),
       tsPill: $('turnstilePill'), tsPillText: $('turnstilePillText'), tsWrap: $('turnstileWrap'),
@@ -975,6 +1015,9 @@
         }
         if (c.mode === 'chat' || c.mode === 'voice' || c.mode === 'both') {
           applyClientMode(c.mode);
+        }
+        if (Array.isArray(c.quick_chips) && c.quick_chips.length > 0) {
+          renderQuickChips(c.quick_chips);
         }
         if (config.turnstile_required && config.turnstile_site_key) {
           renderTurnstile();
@@ -1738,10 +1781,70 @@
       }
     }
 
+    let activeQuickChips = INITIAL_QUICK_CHIPS.slice(0, 3);
+
+    function hasChatHistory() {
+      return Boolean(el.chatMessages && el.chatMessages.querySelector('.cap-row'));
+    }
+
+    function updateQuickChipsVisibility() {
+      if (!el.quickChips) return;
+      const shouldHide = activeQuickChips.length === 0 || hasChatHistory();
+      el.quickChips.classList.toggle('hidden', shouldHide);
+    }
+
+    function renderQuickChips(chips) {
+      if (!el.quickChips) return;
+      const cleaned = Array.isArray(chips)
+        ? chips.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 3)
+        : [];
+      activeQuickChips = cleaned;
+      el.quickChips.textContent = '';
+      cleaned.forEach((chipText) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'quick-chip';
+        btn.dataset.chip = chipText;
+        btn.textContent = chipText;
+        btn.disabled = !config.enabled || chatBusy;
+        btn.addEventListener('click', () => {
+          if (chatBusy || !config.enabled) return;
+          el.chatInput.value = chipText;
+          sendChatMessageText(chipText);
+        });
+        el.quickChips.appendChild(btn);
+      });
+      updateQuickChipsVisibility();
+    }
+
+    function bindInitialQuickChips() {
+      if (!el.quickChips) return;
+      const existing = Array.from(el.quickChips.querySelectorAll('.quick-chip'));
+      if (existing.length === 0) {
+        renderQuickChips(activeQuickChips);
+        return;
+      }
+      existing.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (chatBusy || !config.enabled) return;
+          const chipText = (btn.dataset.chip || btn.textContent || '').trim();
+          if (!chipText) return;
+          el.chatInput.value = chipText;
+          sendChatMessageText(chipText);
+        });
+      });
+      updateQuickChipsVisibility();
+    }
+
     function syncChatControls() {
       const enabled = Boolean(config.enabled) && !chatBusy;
       if (el.chatInput) el.chatInput.disabled = !enabled;
       if (el.chatSend) el.chatSend.disabled = !enabled;
+      if (el.quickChips) {
+        el.quickChips.querySelectorAll('.quick-chip').forEach((btn) => {
+          btn.disabled = !enabled;
+        });
+      }
     }
 
     function appendChatBubble(role, text) {
@@ -1759,6 +1862,7 @@
       row.appendChild(sender);
       row.appendChild(b);
       el.chatMessages.appendChild(row);
+      updateQuickChipsVisibility();
       scrollChatToBottom();
     }
 
@@ -1788,6 +1892,7 @@
       if (el.chatEmpty && el.chatMessages && !el.chatMessages.querySelector('.cap-row')) {
         el.chatEmpty.classList.remove('hidden');
       }
+      updateQuickChipsVisibility();
     }
 
     function switchMode(nextMode) {
@@ -1839,6 +1944,10 @@
 
     async function sendChatMessage(ev) {
       if (ev) ev.preventDefault();
+      await sendChatMessageText(el.chatInput.value || '');
+    }
+
+    async function sendChatMessageText(rawMessage) {
       if (chatBusy) return;
       if (!config.enabled) {
         showBanner('err', 'The AI receptionist is not enabled on this site yet. Please try again later.');
@@ -1848,7 +1957,7 @@
         showBanner('err', 'Monthly voice quota reached. Chat mode remains available.');
         return;
       }
-      const message = (el.chatInput.value || '').trim();
+      const message = String(rawMessage || '').trim();
       if (!message) return;
 
       const myChatGen = ++chatGeneration;
@@ -2033,6 +2142,7 @@
       document.documentElement.style.setProperty('--accent', CLIENT_DATA.brand_color);
     }
     applyHeader();
+    bindInitialQuickChips();
     if (CLIENT_MODE !== 'both' || CLIENT_QUOTA_EXCEEDED) applyClientMode(CLIENT_MODE);
     syncChatControls();
     if (window.parent && window.parent !== window) {

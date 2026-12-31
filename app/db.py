@@ -49,6 +49,8 @@ DB_PATH = _resolve_db_path()
 VALID_CHANNELS = frozenset({"voice", "text"})
 VALID_CALL_STATUSES = frozenset({"active", "completed", "error"})
 VALID_LEAD_STATUSES = frozenset({"new", "contacted", "converted"})
+VALID_LEAD_PIPELINE_STATUSES = frozenset({"new", "contacted", "booked", "closed"})
+VALID_LEAD_SCORES = frozenset({"hot", "warm", "cold", "spam"})
 VALID_WEBHOOK_STATUSES = frozenset({"not_configured", "pending", "sent", "failed"})
 VALID_CLIENT_MODES = frozenset({"both", "voice", "chat"})
 
@@ -157,8 +159,14 @@ def init_db(db_path: Path | None = None) -> Path:
                     requirement       TEXT NOT NULL DEFAULT '',
                     preferred_slot    TEXT NOT NULL DEFAULT '',
                     notes             TEXT NOT NULL DEFAULT '',
+                    transcript        TEXT NOT NULL DEFAULT '',
                     source            TEXT NOT NULL DEFAULT 'voice',
                     client_id         TEXT,
+                    status            TEXT NOT NULL DEFAULT 'new'
+                                      CHECK (status IN ('new', 'contacted', 'booked', 'closed')),
+                    score             TEXT NOT NULL DEFAULT 'warm'
+                                      CHECK (score IN ('hot', 'warm', 'cold', 'spam')),
+                    summary           TEXT NOT NULL DEFAULT '',
                     lead_status       TEXT NOT NULL DEFAULT 'new'
                                       CHECK (lead_status IN ('new', 'contacted', 'converted')),
                     webhook_status    TEXT NOT NULL DEFAULT 'not_configured'
@@ -186,6 +194,10 @@ def init_db(db_path: Path | None = None) -> Path:
                     voice_seconds_used       INTEGER NOT NULL DEFAULT 0,
                     usage_month              TEXT NOT NULL DEFAULT '',
                     notify_phone             TEXT NOT NULL DEFAULT '',
+                    quick_chips              TEXT NOT NULL DEFAULT '',
+                    portal_enabled           INTEGER NOT NULL DEFAULT 1
+                                             CHECK (portal_enabled IN (0, 1)),
+                    portal_pin_hash          TEXT NOT NULL DEFAULT '',
                     created_at               TEXT NOT NULL,
                     updated_at               TEXT NOT NULL
                 );
@@ -213,7 +225,7 @@ def init_db(db_path: Path | None = None) -> Path:
                 CREATE INDEX IF NOT EXISTS idx_clients_active ON clients(is_active);
                 """
             )
-            # Migrate pre-source / pre-client_id schemas without dropping data.
+            # Migrate pre-source / pre-client_id / Phase 3A lead schemas without dropping data.
             cols = [row[1] for row in conn.execute("PRAGMA table_info(leads)").fetchall()]
             if "source" not in cols:
                 conn.execute(
@@ -221,8 +233,41 @@ def init_db(db_path: Path | None = None) -> Path:
                 )
             if "client_id" not in cols:
                 conn.execute("ALTER TABLE leads ADD COLUMN client_id TEXT")
+            if "notes" not in cols:
+                conn.execute(
+                    "ALTER TABLE leads ADD COLUMN notes TEXT NOT NULL DEFAULT ''"
+                )
+            if "transcript" not in cols:
+                conn.execute(
+                    "ALTER TABLE leads ADD COLUMN transcript TEXT NOT NULL DEFAULT ''"
+                )
+            if "status" not in cols:
+                conn.execute(
+                    "ALTER TABLE leads ADD COLUMN status TEXT NOT NULL DEFAULT 'new'"
+                )
+                if "lead_status" in cols:
+                    conn.execute(
+                        """
+                        UPDATE leads
+                        SET status = CASE lead_status
+                            WHEN 'converted' THEN 'booked'
+                            WHEN 'contacted' THEN 'contacted'
+                            ELSE 'new'
+                        END
+                        """
+                    )
+            if "score" not in cols:
+                conn.execute(
+                    "ALTER TABLE leads ADD COLUMN score TEXT NOT NULL DEFAULT 'warm'"
+                )
+            if "summary" not in cols:
+                conn.execute(
+                    "ALTER TABLE leads ADD COLUMN summary TEXT NOT NULL DEFAULT ''"
+                )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_leads_client_id ON leads(client_id)")
-            # Idempotently migrate clients table for Phase 2A quota & owner alerts.
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_leads_score ON leads(score)")
+            # Idempotently migrate clients table for Phase 2A & Phase 3A columns.
             client_cols = [row[1] for row in conn.execute("PRAGMA table_info(clients)").fetchall()]
             if "monthly_voice_limit_mins" not in client_cols:
                 conn.execute(
@@ -239,6 +284,18 @@ def init_db(db_path: Path | None = None) -> Path:
             if "notify_phone" not in client_cols:
                 conn.execute(
                     "ALTER TABLE clients ADD COLUMN notify_phone TEXT NOT NULL DEFAULT ''"
+                )
+            if "quick_chips" not in client_cols:
+                conn.execute(
+                    "ALTER TABLE clients ADD COLUMN quick_chips TEXT NOT NULL DEFAULT ''"
+                )
+            if "portal_enabled" not in client_cols:
+                conn.execute(
+                    "ALTER TABLE clients ADD COLUMN portal_enabled INTEGER NOT NULL DEFAULT 1"
+                )
+            if "portal_pin_hash" not in client_cols:
+                conn.execute(
+                    "ALTER TABLE clients ADD COLUMN portal_pin_hash TEXT NOT NULL DEFAULT ''"
                 )
             # Seed missing settings keys from .env/defaults without overwriting user edits.
             for key, val in defaults.items():
@@ -687,6 +744,38 @@ def get_call(call_id: str, *, db_path: Path | None = None) -> dict[str, Any] | N
 # ---------------------------------------------------------------------------
 # Leads helpers
 # ---------------------------------------------------------------------------
+def get_call_transcript_text(
+    call_id: str | None,
+    *,
+    max_chars: int = 4000,
+    db_path: Path | None = None,
+) -> str:
+    """Return a compact plain-text transcript for ``call_id`` (or ``""``)."""
+    if not call_id:
+        return ""
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT transcript_json FROM calls WHERE id = ?",
+            (call_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return ""
+    lines: list[str] = []
+    for entry in _parse_transcript(row["transcript_json"]):
+        if not isinstance(entry, dict):
+            continue
+        txt = str(entry.get("text") or "").strip()
+        if not txt:
+            continue
+        role = str(entry.get("role") or "user").strip().lower()
+        label = "Assistant" if role in {"assistant", "model"} else ("System" if role == "system" else "Customer")
+        lines.append(f"{label}: {txt}")
+    return "\n".join(lines)[:max_chars]
+
+
 def save_lead(
     *,
     call_id: str | None,
@@ -698,6 +787,10 @@ def save_lead(
     requirement: str = "",
     preferred_slot: str = "",
     notes: str = "",
+    transcript: str = "",
+    status: str = "new",
+    score: str = "warm",
+    summary: str = "",
     lead_status: str = "new",
     webhook_status: str = "not_configured",
     source: str = "voice",
@@ -710,6 +803,16 @@ def save_lead(
     if lead_status not in VALID_LEAD_STATUSES:
         raise ValueError(
             f"Invalid lead_status '{lead_status}'. Must be one of {sorted(VALID_LEAD_STATUSES)}."
+        )
+    norm_status = (status or "new").strip().lower()
+    if norm_status not in VALID_LEAD_PIPELINE_STATUSES:
+        raise ValueError(
+            f"Invalid status '{status}'. Must be one of {sorted(VALID_LEAD_PIPELINE_STATUSES)}."
+        )
+    norm_score = (score or "warm").strip().lower()
+    if norm_score not in VALID_LEAD_SCORES:
+        raise ValueError(
+            f"Invalid score '{score}'. Must be one of {sorted(VALID_LEAD_SCORES)}."
         )
     if webhook_status not in VALID_WEBHOOK_STATUSES:
         raise ValueError(
@@ -731,8 +834,12 @@ def save_lead(
         "requirement": (requirement or "").strip(),
         "preferred_slot": (preferred_slot or "").strip(),
         "notes": (notes or "").strip(),
+        "transcript": (transcript or "").strip(),
         "source": (source or "voice").strip() or "voice",
         "client_id": norm_client_id,
+        "status": norm_status,
+        "score": norm_score,
+        "summary": (summary or "").strip(),
         "lead_status": lead_status,
         "webhook_status": webhook_status,
         "webhook_http_code": None,
@@ -747,10 +854,11 @@ def save_lead(
                 """
                 INSERT INTO leads (
                     id, call_id, niche, business_name, language,
-                    name, phone, requirement, preferred_slot, notes, source, client_id,
+                    name, phone, requirement, preferred_slot, notes, transcript,
+                    source, client_id, status, score, summary,
                     lead_status, webhook_status, webhook_http_code, webhook_response,
                     created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
                 """,
                 (
                     record["id"],
@@ -763,8 +871,12 @@ def save_lead(
                     record["requirement"],
                     record["preferred_slot"],
                     record["notes"],
+                    record["transcript"],
                     record["source"],
                     record["client_id"],
+                    record["status"],
+                    record["score"],
+                    record["summary"],
                     record["lead_status"],
                     record["webhook_status"],
                     record["created_at"],
@@ -885,6 +997,99 @@ def update_lead_status(
     return get_lead(lead_id, db_path=db_path)
 
 
+_LEAD_UPDATABLE_FIELDS = frozenset(
+    {"status", "lead_status", "score", "notes", "summary", "transcript"}
+)
+
+
+def update_lead(
+    lead_id: str,
+    updates: dict[str, Any],
+    *,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Partially update allowed lead fields and return the updated row."""
+    filtered: dict[str, Any] = {}
+    for key, val in updates.items():
+        if key not in _LEAD_UPDATABLE_FIELDS:
+            continue
+        if key == "status":
+            s = str(val or "").strip().lower()
+            if s not in VALID_LEAD_PIPELINE_STATUSES:
+                raise ValueError(
+                    f"Invalid status '{val}'. Must be one of {sorted(VALID_LEAD_PIPELINE_STATUSES)}."
+                )
+            filtered[key] = s
+        elif key == "lead_status":
+            ls = str(val or "").strip().lower()
+            if ls not in VALID_LEAD_STATUSES:
+                raise ValueError(
+                    f"Invalid lead_status '{val}'. Must be one of {sorted(VALID_LEAD_STATUSES)}."
+                )
+            filtered[key] = ls
+        elif key == "score":
+            sc = str(val or "").strip().lower()
+            if sc not in VALID_LEAD_SCORES:
+                raise ValueError(
+                    f"Invalid score '{val}'. Must be one of {sorted(VALID_LEAD_SCORES)}."
+                )
+            filtered[key] = sc
+        else:
+            filtered[key] = "" if val is None else str(val).strip()
+
+    if not filtered:
+        return get_lead(lead_id, db_path=db_path)
+
+    assignments = ", ".join(f"{col} = ?" for col in filtered)
+    params = list(filtered.values()) + [lead_id]
+    with _WRITE_LOCK:
+        conn = _connect(db_path)
+        try:
+            cur = conn.execute(
+                f"UPDATE leads SET {assignments} WHERE id = ?",
+                params,
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                return None
+        finally:
+            conn.close()
+    return get_lead(lead_id, db_path=db_path)
+
+
+def get_client_portal_kpis(
+    client_slug: str,
+    *,
+    db_path: Path | None = None,
+) -> dict[str, int]:
+    """Compute exact lead KPI counts strictly scoped to ``client_slug``."""
+    norm = (client_slug or "").strip().lower()
+    if not norm:
+        return {"total": 0, "hot": 0, "new": 0, "booked": 0}
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total,
+                COALESCE(SUM(CASE WHEN score = 'hot' THEN 1 ELSE 0 END), 0) AS hot,
+                COALESCE(SUM(CASE WHEN status = 'new' THEN 1 ELSE 0 END), 0) AS new_count,
+                COALESCE(SUM(CASE WHEN status = 'booked' THEN 1 ELSE 0 END), 0) AS booked
+            FROM leads
+            WHERE client_id = ?
+            """,
+            (norm,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return {
+        "total": int(row["total"] or 0),
+        "hot": int(row["hot"] or 0),
+        "new": int(row["new_count"] or 0),
+        "booked": int(row["booked"] or 0),
+    }
+
+
 def update_lead_webhook(
     lead_id: str,
     *,
@@ -941,12 +1146,15 @@ _CLIENT_UPDATABLE_FIELDS = frozenset(
         "voice_seconds_used",
         "usage_month",
         "notify_phone",
+        "quick_chips",
+        "portal_enabled",
     }
 )
 
 
 def _normalize_client_row(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
+    pin_hash = str(data.pop("portal_pin_hash", "") or "")
     data["max_seconds"] = int(data.get("max_seconds") or 60)
     data["is_active"] = 1 if data.get("is_active") else 0
     raw_limit = data.get("monthly_voice_limit_mins")
@@ -954,6 +1162,10 @@ def _normalize_client_row(row: sqlite3.Row) -> dict[str, Any]:
     data["voice_seconds_used"] = max(0, int(data.get("voice_seconds_used") or 0))
     data["usage_month"] = str(data.get("usage_month") or "")
     data["notify_phone"] = str(data.get("notify_phone") or "")
+    data["quick_chips"] = str(data.get("quick_chips") or "")
+    raw_portal_enabled = data.get("portal_enabled")
+    data["portal_enabled"] = 1 if (raw_portal_enabled is None or raw_portal_enabled) else 0
+    data["has_portal_pin"] = bool(pin_hash)
     if "lead_count" in data:
         data["lead_count"] = int(data.get("lead_count") or 0)
     return data
@@ -989,6 +1201,8 @@ def create_client(
     voice_seconds_used: int = 0,
     usage_month: str | None = None,
     notify_phone: str = "",
+    quick_chips: str = "",
+    portal_enabled: int = 1,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Insert a new client row and invalidate the cached active origin list."""
@@ -1002,6 +1216,7 @@ def create_client(
     month_val = current_usage_month() if usage_month is None else str(usage_month).strip()
     norm_slug = (slug or "").strip().lower()
     active_val = 1 if is_active else 0
+    portal_val = 1 if portal_enabled else 0
     now = utc_now_iso()
     target = Path(db_path) if db_path is not None else DB_PATH
 
@@ -1015,8 +1230,9 @@ def create_client(
                     brand_color, default_language, max_seconds, mode,
                     webhook_url, is_active, monthly_voice_limit_mins,
                     voice_seconds_used, usage_month, notify_phone,
+                    quick_chips, portal_enabled, portal_pin_hash,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
                 """,
                 (
                     norm_slug,
@@ -1034,6 +1250,8 @@ def create_client(
                     used_secs,
                     month_val,
                     (notify_phone or "").strip(),
+                    (quick_chips or "").strip(),
+                    portal_val,
                     now,
                     now,
                 ),
@@ -1046,6 +1264,52 @@ def create_client(
     created = get_client(norm_slug, db_path=target)
     assert created is not None
     return created
+
+
+def set_client_portal_pin_hash(
+    slug: str,
+    pin_hash: str,
+    *,
+    db_path: Path | None = None,
+) -> bool:
+    """Persist only the salted hash of a client's 6-digit portal PIN."""
+    norm = (slug or "").strip().lower()
+    if not norm:
+        return False
+    target = Path(db_path) if db_path is not None else DB_PATH
+    with _WRITE_LOCK:
+        conn = _connect(target)
+        try:
+            cur = conn.execute(
+                "UPDATE clients SET portal_pin_hash = ?, updated_at = ? WHERE slug = ?",
+                (str(pin_hash or ""), utc_now_iso(), norm),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def get_client_portal_pin_hash(
+    slug: str,
+    *,
+    db_path: Path | None = None,
+) -> str:
+    """Internal helper returning a client's stored ``portal_pin_hash`` (never expose via API)."""
+    norm = (slug or "").strip().lower()
+    if not norm:
+        return ""
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT portal_pin_hash FROM clients WHERE slug = ?",
+            (norm,),
+        ).fetchone()
+        if row is None or not row["portal_pin_hash"]:
+            return ""
+        return str(row["portal_pin_hash"])
+    finally:
+        conn.close()
 
 
 def get_client(slug: str | None, *, db_path: Path | None = None) -> dict[str, Any] | None:
@@ -1242,7 +1506,7 @@ def update_client(
             if m not in VALID_CLIENT_MODES:
                 raise ValueError(f"Invalid mode '{val}'. Must be one of {sorted(VALID_CLIENT_MODES)}.")
             filtered[key] = m
-        elif key == "is_active":
+        elif key in {"is_active", "portal_enabled"}:
             filtered[key] = 1 if val else 0
         elif key == "max_seconds":
             filtered[key] = int(val)
@@ -1496,6 +1760,8 @@ __all__ = [
     "VALID_CALL_STATUSES",
     "VALID_CHANNELS",
     "VALID_CLIENT_MODES",
+    "VALID_LEAD_PIPELINE_STATUSES",
+    "VALID_LEAD_SCORES",
     "VALID_LEAD_STATUSES",
     "VALID_WEBHOOK_STATUSES",
     "append_call_message",
@@ -1510,7 +1776,10 @@ __all__ = [
     "delete_session",
     "get_active_client_origins",
     "get_call",
+    "get_call_transcript_text",
     "get_client",
+    "get_client_portal_kpis",
+    "get_client_portal_pin_hash",
     "get_dashboard_stats",
     "get_lead",
     "get_public_settings",
@@ -1527,7 +1796,9 @@ __all__ = [
     "list_leads",
     "purge_expired_sessions",
     "save_lead",
+    "set_client_portal_pin_hash",
     "update_client",
+    "update_lead",
     "update_lead_status",
     "update_lead_webhook",
     "update_settings",

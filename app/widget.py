@@ -33,12 +33,57 @@ from urllib.parse import urlencode, urlparse
 from starlette.websockets import WebSocket
 
 from app import db, security
+from app.agent.niches import get_niche
 from app.config import get_settings
 
 WIDGET_TOKEN_TTL_SEC = security.WIDGET_TOKEN_TTL_SEC
 LEAD_SOURCE_WIDGET = "website_widget"
 LEAD_SOURCE_WIDGET_CHAT = "website_widget_chat"
 VOICE_QUOTA_EXCEEDED_MSG = "Monthly voice quota reached. Chat mode remains available."
+
+MAX_QUICK_CHIPS = 3
+MAX_QUICK_CHIP_LEN = 48
+
+DEFAULT_QUICK_CHIPS_BY_NICHE: dict[str, tuple[str, str, str]] = {
+    "dental": ("Book Appointment", "Check Pricing", "Clinic Timings"),
+    "skin_hair": ("Book Consultation", "Treatment Pricing", "Clinic Timings"),
+    "real_estate": ("Schedule Site Visit", "Property Pricing", "Available Units"),
+    "solar_interior": ("Free Site Survey", "Subsidy & Pricing", "Working Hours"),
+    "loan_finance": ("Check Eligibility", "Interest Rates", "Request Callback"),
+    "salon_spa": ("Book Appointment", "Service Pricing", "Salon Timings"),
+    "coaching": ("Book Demo Class", "Course Fees", "Batch Timings"),
+    "hospital": ("Book OPD Visit", "Department Info", "OPD Timings"),
+    "software_agency": ("Book Discovery Call", "Pricing & Plans", "Working Hours"),
+    "general": ("Book a Consultation", "Pricing & Plans", "Working Hours"),
+}
+
+
+def sanitize_quick_chips(raw: str | None) -> str:
+    """Clean and normalize up to 3 comma-separated quick-reply starter chips."""
+    if raw is None:
+        return ""
+    chips: list[str] = []
+    for part in str(raw).split(","):
+        cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", part)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        if not cleaned:
+            continue
+        chips.append(cleaned[:MAX_QUICK_CHIP_LEN].rstrip())
+        if len(chips) >= MAX_QUICK_CHIPS:
+            break
+    return ",".join(chips)
+
+
+def resolve_quick_chips(raw_chips: str | None, niche_id: str | None = None) -> list[str]:
+    """Return up to 3 starter chips from ``raw_chips`` or fall back to niche defaults."""
+    sanitized = sanitize_quick_chips(raw_chips)
+    if sanitized:
+        return sanitized.split(",")[:MAX_QUICK_CHIPS]
+    try:
+        canonical = get_niche(niche_id)["id"] if niche_id else "general"
+    except ValueError:
+        canonical = "general"
+    return list(DEFAULT_QUICK_CHIPS_BY_NICHE.get(canonical, DEFAULT_QUICK_CHIPS_BY_NICHE["general"]))
 
 # Strict patterns to prevent CSP header injection, CSS injection, and malformed slugs.
 _UNSAFE_ORIGIN_CHARS_RE = re.compile(r"[\s;\"'<>`\\*\x00-\x1f\x7f]")
@@ -446,7 +491,7 @@ def widget_token_response_payload(
 # ---------------------------------------------------------------------------
 # Public config (no secrets — booleans / public keys only)
 # ---------------------------------------------------------------------------
-def widget_config_public() -> dict[str, Any]:
+def widget_config_public(*, niche_id: str | None = None) -> dict[str, Any]:
     """Safe widget configuration for the public ``/widget/config`` endpoint.
 
     Exposes only what the embed UI needs: caps and the *site* Turnstile key
@@ -463,6 +508,7 @@ def widget_config_public() -> dict[str, Any]:
         "token_ttl_seconds": WIDGET_TOKEN_TTL_SEC,
         "turnstile_required": s.widget_turnstile_enabled,
         "turnstile_site_key": s.turnstile_site_key or "",
+        "quick_chips": resolve_quick_chips("", niche_id or "general"),
     }
 
 
@@ -480,6 +526,7 @@ def widget_config_public_for_client(client: dict[str, Any]) -> dict[str, Any]:
         "default_language": client["default_language"],
         "mode": effective_mode,
         "quota_exceeded": quota_exceeded,
+        "quick_chips": resolve_quick_chips(client.get("quick_chips"), client.get("niche")),
         "max_seconds": max_seconds,
         "wrap_up_seconds": max(5, max_seconds - 12),
         "max_concurrent": int(s.widget_max_concurrent or 3),
@@ -499,6 +546,7 @@ def widget_client_embed_config(client: dict[str, Any]) -> dict[str, Any]:
         "brand_color": client["brand_color"],
         "mode": effective_mode,
         "quota_exceeded": quota_exceeded,
+        "quick_chips": resolve_quick_chips(client.get("quick_chips"), client.get("niche")),
         "default_language": client["default_language"],
         "max_seconds": min(max(1, int(client.get("max_seconds") or 60)), 90),
     }
@@ -647,8 +695,10 @@ def build_widget_ws_url(
 
 
 __all__ = [
+    "DEFAULT_QUICK_CHIPS_BY_NICHE",
     "LEAD_SOURCE_WIDGET",
     "LEAD_SOURCE_WIDGET_CHAT",
+    "MAX_QUICK_CHIPS",
     "VOICE_QUOTA_EXCEEDED_MSG",
     "WIDGET_TOKEN_TTL_SEC",
     "build_client_embed_snippet",
@@ -664,11 +714,13 @@ __all__ = [
     "origin_in_set",
     "origin_is_allowed",
     "request_self_origins",
+    "resolve_quick_chips",
     "safe_origin_list",
     "sanitize_allowed_origins",
     "sanitize_brand_color",
     "sanitize_notify_phone",
     "sanitize_origin",
+    "sanitize_quick_chips",
     "slugify_business_name",
     "validate_widget_token",
     "widget_allowed_origins",

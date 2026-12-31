@@ -28,7 +28,9 @@ import base64
 import hashlib
 import hmac
 import ipaddress
+import json
 import os
+import re
 import secrets
 import socket
 import threading
@@ -46,6 +48,10 @@ from app import db
 SESSION_COOKIE_NAME = "voicedesk_session"
 SESSION_COOKIE_MAX_AGE = timedelta(hours=24)
 REMEMBER_COOKIE_MAX_AGE = timedelta(days=7)
+PORTAL_SESSION_COOKIE_NAME = "vd_portal_session"
+PORTAL_SESSION_MAX_AGE_SEC = 7 * 24 * 3600
+PORTAL_LOGIN_RATE_MAX_ATTEMPTS = int(os.environ.get("PORTAL_LOGIN_RATE_MAX_ATTEMPTS", "10"))
+PORTAL_LOGIN_RATE_WINDOW_SEC = int(os.environ.get("PORTAL_LOGIN_RATE_WINDOW_SEC", "900"))
 LOGIN_RATE_MAX_ATTEMPTS = int(os.environ.get("LOGIN_RATE_MAX_ATTEMPTS", "5"))
 LOGIN_RATE_WINDOW_SEC = int(os.environ.get("LOGIN_RATE_WINDOW_SEC", "300"))
 SARVAM_LEAD_RATE_MAX_ATTEMPTS = int(os.environ.get("SARVAM_LEAD_RATE_MAX_ATTEMPTS", "60"))
@@ -244,6 +250,137 @@ def record_login_failure(client_ip: str) -> None:
 def reset_login_failures(client_ip: str) -> None:
     with _lock:
         _failed_logins.pop(client_ip, None)
+
+
+# ---------------------------------------------------------------------------
+# Client Portal auth (strictly isolated from admin sessions)
+# ---------------------------------------------------------------------------
+_PORTAL_PIN_RE = re.compile(r"^\d{6}$")
+_failed_portal_logins: dict[str, deque[float]] = defaultdict(deque)
+
+
+def is_valid_portal_pin(pin: str | None) -> bool:
+    """True when ``pin`` is exactly 6 ASCII digits."""
+    return bool(pin and _PORTAL_PIN_RE.match(pin.strip()))
+
+
+def generate_portal_pin() -> str:
+    """Generate a cryptographically random 6-digit numeric PIN string."""
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def hash_portal_pin(pin: str, *, iterations: int = 200_000) -> str:
+    """Hash a 6-digit client portal PIN with salted PBKDF2-SHA256."""
+    cleaned = (pin or "").strip()
+    if not _PORTAL_PIN_RE.match(cleaned):
+        raise ValueError("Portal PIN must be exactly 6 digits.")
+    return hash_password(cleaned, iterations=iterations)
+
+
+def verify_portal_pin(candidate: str | None, stored_hash: str | None) -> bool:
+    """Constant-time verification of a 6-digit portal PIN against its salted hash."""
+    cleaned = (candidate or "").strip()
+    expected = (stored_hash or "").strip()
+    if not expected or not expected.startswith("pbkdf2_sha256$"):
+        return False
+    parts = expected.split("$")
+    if len(parts) != 4:
+        return False
+    try:
+        iterations = int(parts[1])
+        salt = base64.b64decode(parts[2])
+        stored = base64.b64decode(parts[3])
+    except (ValueError, base64.binascii.Error):
+        return False
+    if iterations <= 0 or not salt or not stored:
+        return False
+    derived = hashlib.pbkdf2_hmac("sha256", cleaned.encode("utf-8"), salt, iterations)
+    return hmac.compare_digest(derived, stored)
+
+
+def _portal_signing_key() -> bytes:
+    return _widget_signing_key()
+
+
+def _portal_cookie_signature(payload_b64: str) -> str:
+    msg = b"vd_portal_session:v1:" + payload_b64.encode("ascii")
+    return hmac.new(_portal_signing_key(), msg, hashlib.sha256).hexdigest()
+
+
+def create_portal_session_cookie(slug: str, *, ttl_sec: int = PORTAL_SESSION_MAX_AGE_SEC) -> str:
+    """Mint an HMAC-SHA256 signed ``vd_portal_session`` value scoped strictly to ``slug``."""
+    norm_slug = (slug or "").strip().lower()
+    if not norm_slug:
+        raise ValueError("Portal session slug cannot be empty.")
+    exp = int(time.time()) + max(60, int(ttl_sec))
+    raw_json = json.dumps({"slug": norm_slug, "exp": exp}, separators=(",", ":"), sort_keys=True)
+    payload_b64 = base64.urlsafe_b64encode(raw_json.encode("utf-8")).decode("ascii").rstrip("=")
+    sig = _portal_cookie_signature(payload_b64)
+    return f"{payload_b64}.{sig}"
+
+
+def verify_portal_session_cookie(cookie_value: str | None) -> dict[str, Any] | None:
+    """Verify and decode a ``vd_portal_session`` cookie; returns ``{slug, exp}`` or None."""
+    if not cookie_value or "." not in cookie_value:
+        return None
+    parts = cookie_value.split(".")
+    if len(parts) != 2:
+        return None
+    payload_b64, sig = parts
+    if not payload_b64 or not sig:
+        return None
+    try:
+        expected_sig = _portal_cookie_signature(payload_b64)
+    except UnicodeEncodeError:
+        return None
+    if not hmac.compare_digest(expected_sig, sig):
+        return None
+    padded = payload_b64 + ("=" * ((4 - len(payload_b64) % 4) % 4))
+    try:
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    slug = data.get("slug")
+    exp = data.get("exp")
+    if not isinstance(slug, str) or not slug.strip():
+        return None
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+        return None
+    if float(exp) <= time.time():
+        return None
+    return {"slug": slug.strip().lower(), "exp": int(exp)}
+
+
+def portal_login_rate_limited(client_ip: str) -> bool:
+    """True when ``client_ip`` hit >= PORTAL_LOGIN_RATE_MAX_ATTEMPTS failures in window."""
+    with _lock:
+        q = _failed_portal_logins[client_ip]
+        _prune(time.time(), q, PORTAL_LOGIN_RATE_WINDOW_SEC)
+        return len(q) >= PORTAL_LOGIN_RATE_MAX_ATTEMPTS
+
+
+def portal_login_lockout_remaining(client_ip: str) -> float:
+    """Seconds until the portal login lockout expires (0 when not locked out)."""
+    with _lock:
+        q = _failed_portal_logins[client_ip]
+        _prune(time.time(), q, PORTAL_LOGIN_RATE_WINDOW_SEC)
+        if len(q) < PORTAL_LOGIN_RATE_MAX_ATTEMPTS:
+            return 0.0
+        return max(0.0, PORTAL_LOGIN_RATE_WINDOW_SEC - (time.time() - q[0]))
+
+
+def record_portal_login_failure(client_ip: str) -> None:
+    with _lock:
+        q = _failed_portal_logins[client_ip]
+        q.append(time.time())
+        _prune(time.time(), q, PORTAL_LOGIN_RATE_WINDOW_SEC)
+
+
+def reset_portal_login_failures(client_ip: str) -> None:
+    with _lock:
+        _failed_portal_logins.pop(client_ip, None)
 
 
 # ---------------------------------------------------------------------------
@@ -638,6 +775,8 @@ def _reset_for_widget_tests() -> None:
         _widget_chat_rate_buckets.clear()
         _widget_chat_sessions.clear()
         _widget_live_sessions = 0
+    with _lock:
+        _failed_portal_logins.clear()
 
 
 def verify_turnstile(token: str, client_ip: str | None = None, secret: str | None = None) -> tuple[bool, str]:
@@ -851,6 +990,10 @@ __all__ = [
     "LOGIN_RATE_MAX_ATTEMPTS",
     "LOGIN_RATE_WINDOW_SEC",
     "MAX_REQUEST_BODY_BYTES",
+    "PORTAL_LOGIN_RATE_MAX_ATTEMPTS",
+    "PORTAL_LOGIN_RATE_WINDOW_SEC",
+    "PORTAL_SESSION_COOKIE_NAME",
+    "PORTAL_SESSION_MAX_AGE_SEC",
     "SARVAM_LEAD_RATE_MAX_ATTEMPTS",
     "SARVAM_LEAD_RATE_WINDOW_SEC",
     "SESSION_COOKIE_NAME",
@@ -859,23 +1002,33 @@ __all__ = [
     "WS_MAX_GLOBAL_SESSIONS",
     "WS_MAX_PER_SESSION_SESSIONS",
     "allowed_origins",
+    "create_portal_session_cookie",
     "destroy_session",
+    "generate_portal_pin",
     "get_admin_password",
     "get_admin_username",
     "get_session_row",
     "get_session_secret",
     "hash_password",
+    "hash_portal_pin",
     "is_internal_receiver_url",
+    "is_valid_portal_pin",
     "login_rate_limited",
     "login_rate_lockout_remaining",
     "new_session",
+    "portal_login_lockout_remaining",
+    "portal_login_rate_limited",
     "rate_limited",
     "record_login_failure",
+    "record_portal_login_failure",
     "reset_login_failures",
+    "reset_portal_login_failures",
     "session_secret_configured",
     "validate_outbound_webhook_url",
     "validate_public_http_url",
     "verify_admin_password",
+    "verify_portal_pin",
+    "verify_portal_session_cookie",
     "verify_turnstile",
     "ws_acquire_session",
     "ws_release_session",

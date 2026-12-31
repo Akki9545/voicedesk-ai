@@ -150,6 +150,23 @@ def _format_source_label(source: str) -> str:
     return s.replace("_", " ").title() or "AI Receptionist"
 
 
+_VALID_LEAD_SCORES = frozenset({"hot", "warm", "cold", "spam"})
+
+
+def _normalize_lead_score(score: str | None) -> str:
+    s = (score or "warm").strip().lower()
+    return s if s in _VALID_LEAD_SCORES else "warm"
+
+
+def _single_line_summary(summary: str | None, *, max_chars: int = 220) -> str:
+    if not summary:
+        return ""
+    flat = " ".join(str(summary).split())
+    if len(flat) > max_chars:
+        flat = flat[: max_chars - 3].rstrip() + "..."
+    return flat
+
+
 def build_whatsapp_lead_text(
     *,
     business_name: str,
@@ -157,13 +174,26 @@ def build_whatsapp_lead_text(
     phone: str,
     inquiry: str,
     source: str,
+    score: str = "warm",
+    summary: str = "",
     is_test: bool = False,
 ) -> str:
     """Return a crisp, ready-to-send 4-line WhatsApp summary for a lead."""
-    header = f"Test Lead — {business_name}" if is_test else f"New Lead — {business_name}"
+    badge = f"[{_normalize_lead_score(score).upper()}]"
+    header = f"{badge} Test Lead — {business_name}" if is_test else f"{badge} New Lead — {business_name}"
     display_name = (name or "").strip() or "Not shared"
     display_phone = (phone or "").strip() or "Not shared"
-    display_inquiry = (inquiry or "").strip() or "General inquiry"
+    raw_inquiry = (inquiry or "").strip()
+    clean_summary = _single_line_summary(summary)
+    if raw_inquiry and clean_summary:
+        if clean_summary.lower() in raw_inquiry.lower():
+            display_inquiry = raw_inquiry
+        else:
+            display_inquiry = f"{raw_inquiry} — {clean_summary}"
+    elif clean_summary:
+        display_inquiry = clean_summary
+    else:
+        display_inquiry = raw_inquiry or "General inquiry"
     display_source = _format_source_label(source)
     return "\n".join(
         [
@@ -183,7 +213,7 @@ def build_client_webhook_payload(
     event: str = "lead.created",
     timestamp: str | None = None,
 ) -> dict[str, Any]:
-    """Build the Phase 2A per-client lead webhook payload."""
+    """Build the Phase 2A/3A per-client lead webhook payload."""
     lead_id = str(lead.get("id") or lead.get("lead_id") or "").strip()
     name = str(lead.get("name") or "").strip()
     phone = str(lead.get("phone") or "").strip()
@@ -194,6 +224,9 @@ def build_client_webhook_payload(
     else:
         inquiry = requirement or preferred_slot
     source = str(lead.get("source") or "voice").strip() or "voice"
+    score = _normalize_lead_score(lead.get("score"))
+    summary = str(lead.get("summary") or "").strip()
+    status = str(lead.get("status") or "new").strip().lower() or "new"
     created_at = str(lead.get("created_at") or "").strip() or db.utc_now_iso()
     ts = timestamp or db.utc_now_iso()
     resolved_business = (business_name or "").strip() or str(lead.get("business_name") or "").strip()
@@ -203,6 +236,8 @@ def build_client_webhook_payload(
         phone=phone,
         inquiry=inquiry,
         source=source,
+        score=score,
+        summary=summary,
         is_test=(event == "lead.test"),
     )
     return {
@@ -216,6 +251,9 @@ def build_client_webhook_payload(
             "phone": phone,
             "inquiry": inquiry,
             "source": source,
+            "status": status,
+            "score": score,
+            "summary": summary,
             "created_at": created_at,
         },
         "whatsapp_text": whatsapp_text,
@@ -234,6 +272,8 @@ def build_lead_webhook_payload(
     requirement: str = "",
     preferred_slot: str = "",
     notes: str = "",
+    score: str | None = None,
+    summary: str | None = None,
     created_at: str | None = None,
     source: str = "ai_voice_agent",
     client_id: str | None = None,
@@ -257,6 +297,10 @@ def build_lead_webhook_payload(
         "created_at": created_at or db.utc_now_iso(),
         "source": source,
     }
+    if score is not None:
+        payload["score"] = _normalize_lead_score(score)
+    if summary is not None:
+        payload["summary"] = str(summary).strip()
     if client_id:
         payload["client_id"] = client_id
     if is_test:
@@ -442,6 +486,8 @@ async def deliver_lead_webhook(
             requirement=str(lead.get("requirement") or ""),
             preferred_slot=str(lead.get("preferred_slot") or ""),
             notes=str(lead.get("notes") or ""),
+            score=lead.get("score"),
+            summary=lead.get("summary"),
             created_at=lead.get("created_at"),
             source="ai_voice_agent",
             client_id=client_id,
@@ -644,6 +690,8 @@ async def send_client_test_webhook(
         "requirement": "Consultation (Test Webhook)",
         "preferred_slot": "Tomorrow 5:00 PM",
         "source": "website_widget_chat",
+        "score": "hot",
+        "summary": "Sample test inquiry for consultation tomorrow at 5:00 PM.",
         "created_at": db.utc_now_iso(),
     }
     payload = build_client_webhook_payload(

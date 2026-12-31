@@ -71,6 +71,7 @@ from pipecat.turns.user_mute import MuteUntilFirstBotCompleteUserMuteStrategy
 from pipecat.workers.runner import WorkerRunner
 
 from app import db
+from app.lead_scoring import score_lead, score_lead_fallback
 from app.agent.browser_ws import RawPCMWebSocketSerializer
 from app.agent.niches import (
     DEFAULT_LANGUAGE,
@@ -205,7 +206,21 @@ def make_save_lead_tool(
         """
         lead_record: dict[str, Any] | None = None
         initial_status = "not_configured"
+        lead_score = "warm"
+        lead_summary = ""
         try:
+            transcript_text = db.get_call_transcript_text(call_id)
+            fallback = score_lead_fallback(
+                name=name,
+                phone=phone,
+                requirement=requirement,
+                preferred_slot=preferred_slot,
+                notes=notes,
+                transcript=transcript_text,
+                niche=resolved_niche,
+            )
+            lead_score = fallback["score"]
+            lead_summary = fallback["summary"]
             lead_record = db.save_lead(
                 call_id=call_id,
                 niche=resolved_niche,
@@ -216,11 +231,33 @@ def make_save_lead_tool(
                 requirement=requirement,
                 preferred_slot=preferred_slot,
                 notes=notes,
+                transcript=transcript_text,
+                score=lead_score,
+                summary=lead_summary,
                 source=source,
                 client_id=client_id,
                 webhook_status="not_configured",
             )
+            if get_settings().gemini_configured:
+                scored = await score_lead(
+                    name=name,
+                    phone=phone,
+                    requirement=requirement,
+                    preferred_slot=preferred_slot,
+                    notes=notes,
+                    transcript=transcript_text,
+                    niche=resolved_niche,
+                )
+                lead_score = scored["score"]
+                lead_summary = scored["summary"]
+                updated = db.update_lead(
+                    lead_record["id"],
+                    {"score": lead_score, "summary": lead_summary},
+                )
+                if updated is not None:
+                    lead_record = updated
             initial_status, _ = schedule_lead_webhook(lead_record)
+            lead_record["webhook_status"] = initial_status
         except Exception:
             logger.exception("save_lead persistence/webhook scheduling failed")
 
@@ -244,6 +281,8 @@ def make_save_lead_tool(
             requirement=requirement,
             preferred_slot=preferred_slot,
             notes=notes,
+            score=lead_score,
+            summary=lead_summary,
             created_at=lead_record["created_at"] if lead_record else None,
         )
         logger.info(
@@ -293,7 +332,19 @@ async def save_lead(
     resolved_business = resolve_business_name(resolved_niche, business_name)
     lead_record: dict[str, Any] | None = None
     initial_status = "not_configured"
+    lead_score = "warm"
+    lead_summary = ""
     try:
+        fallback = score_lead_fallback(
+            name=name,
+            phone=phone,
+            requirement=requirement,
+            preferred_slot=preferred_slot,
+            notes=notes,
+            niche=resolved_niche,
+        )
+        lead_score = fallback["score"]
+        lead_summary = fallback["summary"]
         lead_record = db.save_lead(
             call_id=None,
             niche=resolved_niche,
@@ -304,8 +355,27 @@ async def save_lead(
             requirement=requirement,
             preferred_slot=preferred_slot,
             notes=notes,
+            score=lead_score,
+            summary=lead_summary,
             webhook_status="not_configured",
         )
+        if get_settings().gemini_configured:
+            scored = await score_lead(
+                name=name,
+                phone=phone,
+                requirement=requirement,
+                preferred_slot=preferred_slot,
+                notes=notes,
+                niche=resolved_niche,
+            )
+            lead_score = scored["score"]
+            lead_summary = scored["summary"]
+            updated = db.update_lead(
+                lead_record["id"],
+                {"score": lead_score, "summary": lead_summary},
+            )
+            if updated is not None:
+                lead_record = updated
         initial_status, _ = schedule_lead_webhook(lead_record)
     except Exception:
         logger.exception("save_lead persistence/webhook scheduling failed")
@@ -321,6 +391,8 @@ async def save_lead(
         requirement=requirement,
         preferred_slot=preferred_slot,
         notes=notes,
+        score=lead_score,
+        summary=lead_summary,
         created_at=lead_record["created_at"] if lead_record else None,
     )
     logger.info(

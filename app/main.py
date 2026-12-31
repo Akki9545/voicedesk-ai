@@ -55,6 +55,7 @@ from loguru import logger
 from pydantic import BaseModel, Field
 
 from app import db, security, widget
+from app.lead_scoring import score_lead, score_lead_fallback
 from app.agent.niches import (
     DEFAULT_LANGUAGE,
     DEFAULT_NICHE_ID,
@@ -898,18 +899,52 @@ async def test_chat(req: TestChatRequest, request: Request) -> JSONResponse:
                 if fc.get("name") != "save_lead":
                     continue
                 args = fc.get("args") or {}
+                l_name = str(args.get("name") or "")
+                l_phone = str(args.get("phone") or "")
+                l_req = str(args.get("requirement") or "")
+                l_slot = str(args.get("preferred_slot") or "")
+                l_notes = str(args.get("notes") or "")
+                tx_text = db.get_call_transcript_text(call_id)
+                fallback = score_lead_fallback(
+                    name=l_name,
+                    phone=l_phone,
+                    requirement=l_req,
+                    preferred_slot=l_slot,
+                    notes=l_notes,
+                    transcript=tx_text,
+                    niche=resolved_niche,
+                )
                 lead_record = db.save_lead(
                     call_id=call_id,
                     niche=resolved_niche,
                     business_name=resolved_business,
                     language=resolved_language,
-                    name=str(args.get("name") or ""),
-                    phone=str(args.get("phone") or ""),
-                    requirement=str(args.get("requirement") or ""),
-                    preferred_slot=str(args.get("preferred_slot") or ""),
-                    notes=str(args.get("notes") or ""),
+                    name=l_name,
+                    phone=l_phone,
+                    requirement=l_req,
+                    preferred_slot=l_slot,
+                    notes=l_notes,
+                    transcript=tx_text,
+                    score=fallback["score"],
+                    summary=fallback["summary"],
                     webhook_status="not_configured",
                 )
+                if s.gemini_configured:
+                    scored = await score_lead(
+                        name=l_name,
+                        phone=l_phone,
+                        requirement=l_req,
+                        preferred_slot=l_slot,
+                        notes=l_notes,
+                        transcript=tx_text,
+                        niche=resolved_niche,
+                    )
+                    updated_lead = db.update_lead(
+                        lead_record["id"],
+                        {"score": scored["score"], "summary": scored["summary"]},
+                    )
+                    if updated_lead is not None:
+                        lead_record = updated_lead
                 initial_status, _ = schedule_lead_webhook(
                     lead_record, request_origin=_server_origin(request)
                 )
@@ -1129,6 +1164,17 @@ def _widget_error(status_code: int, message: str) -> JSONResponse:
 _WIDGET_JS_PLACEHOLDER = '"__WIDGET_SERVER_ORIGIN__"'
 _WIDGET_JS_CLIENT_PLACEHOLDER = '"__WIDGET_CLIENT_CONFIG__"'
 _WIDGET_FRAME_CLIENT_PLACEHOLDER = '"__WIDGET_CLIENT_DATA__"'
+_WIDGET_FRAME_CHIPS_PLACEHOLDER = '"__WIDGET_QUICK_CHIPS__"'
+_WIDGET_FRAME_CHIPS_HTML_PLACEHOLDER = "__WIDGET_QUICK_CHIPS_HTML__"
+
+
+def _render_quick_chips_html(chips: list[str]) -> str:
+    """Render safe HTML-escaped quick-reply starter chip buttons."""
+    parts: list[str] = []
+    for chip in chips[: widget.MAX_QUICK_CHIPS]:
+        esc = _html.escape(chip, quote=True)
+        parts.append(f'<button type="button" class="quick-chip" data-chip="{esc}">{esc}</button>')
+    return "".join(parts)
 
 
 def _lookup_active_client(raw_slug: str | None) -> dict[str, Any] | None:
@@ -1187,6 +1233,9 @@ async def widget_frame(request: Request) -> HTMLResponse:
         brand_dark = _shade_hex(brand_color, 0.78)
         escaped_name = _html.escape(str(client["business_name"]))
         client_data_js = _json_for_js(widget.widget_client_embed_config(client))
+        resolved_chips = widget.resolve_quick_chips(client.get("quick_chips"), client.get("niche"))
+        chips_js = _json_for_js(resolved_chips)
+        chips_html = _render_quick_chips_html(resolved_chips)
         html = (
             html.replace("--accent: #4f46e5;", f"--accent: {brand_color};", 1)
             .replace("--accent-2: #6366f1;", f"--accent-2: {brand_mid};", 1)
@@ -1199,6 +1248,8 @@ async def widget_frame(request: Request) -> HTMLResponse:
             .replace("__WIDGET_MAX_SECONDS__", str(max_seconds))
             .replace("__WIDGET_MAX_TIMER__", timer_text)
             .replace(_WIDGET_FRAME_CLIENT_PLACEHOLDER, client_data_js, 1)
+            .replace(_WIDGET_FRAME_CHIPS_PLACEHOLDER, chips_js, 1)
+            .replace(_WIDGET_FRAME_CHIPS_HTML_PLACEHOLDER, chips_html, 1)
         )
         return HTMLResponse(
             content=html,
@@ -1208,10 +1259,14 @@ async def widget_frame(request: Request) -> HTMLResponse:
     csp = _widget_frame_csp(_widget_frame_allowed_origins())
     max_seconds = min(int(get_settings().widget_max_seconds or 90), 90)
     timer_text = f"{max_seconds // 60:02d}:{max_seconds % 60:02d}"
+    niche_param = (request.query_params.get("niche") or "").strip() or None
+    default_chips = widget.resolve_quick_chips("", niche_param or "general")
     html = (
         html.replace("__WIDGET_MAX_SECONDS__", str(max_seconds))
         .replace("__WIDGET_MAX_TIMER__", timer_text)
         .replace(_WIDGET_FRAME_CLIENT_PLACEHOLDER, "null", 1)
+        .replace(_WIDGET_FRAME_CHIPS_PLACEHOLDER, _json_for_js(default_chips), 1)
+        .replace(_WIDGET_FRAME_CHIPS_HTML_PLACEHOLDER, _render_quick_chips_html(default_chips), 1)
     )
     return HTMLResponse(
         content=html,
@@ -1647,20 +1702,54 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
         if first_lead_args is None:
             first_lead_args = args
         try:
+            l_name = str(args.get("name") or "")
+            l_phone = str(args.get("phone") or "")
+            l_req = str(args.get("requirement") or "")
+            l_slot = str(args.get("preferred_slot") or "")
+            l_notes = str(args.get("notes") or "")
+            tx_text = db.get_call_transcript_text(call_id)
+            fallback = score_lead_fallback(
+                name=l_name,
+                phone=l_phone,
+                requirement=l_req,
+                preferred_slot=l_slot,
+                notes=l_notes,
+                transcript=tx_text,
+                niche=resolved_niche,
+            )
             lead_record = db.save_lead(
                 call_id=call_id,
                 niche=resolved_niche,
                 business_name=resolved_business,
                 language=resolved_language,
-                name=str(args.get("name") or ""),
-                phone=str(args.get("phone") or ""),
-                requirement=str(args.get("requirement") or ""),
-                preferred_slot=str(args.get("preferred_slot") or ""),
-                notes=str(args.get("notes") or ""),
+                name=l_name,
+                phone=l_phone,
+                requirement=l_req,
+                preferred_slot=l_slot,
+                notes=l_notes,
+                transcript=tx_text,
+                score=fallback["score"],
+                summary=fallback["summary"],
                 source=widget.LEAD_SOURCE_WIDGET_CHAT,
                 client_id=client_row["slug"] if client_row is not None else None,
                 webhook_status="not_configured",
             )
+            if s.gemini_configured:
+                scored = await score_lead(
+                    name=l_name,
+                    phone=l_phone,
+                    requirement=l_req,
+                    preferred_slot=l_slot,
+                    notes=l_notes,
+                    transcript=tx_text,
+                    niche=resolved_niche,
+                )
+                updated_lead = db.update_lead(
+                    lead_record["id"],
+                    {"score": scored["score"], "summary": scored["summary"]},
+                )
+                if updated_lead is not None:
+                    lead_record = updated_lead
             schedule_lead_webhook(lead_record, request_origin=_server_origin(request))
             saved_leads.append(
                 {
@@ -1669,6 +1758,8 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
                     "requirement": lead_record["requirement"],
                     "preferred_slot": lead_record["preferred_slot"],
                     "source": lead_record["source"],
+                    "score": lead_record["score"],
+                    "summary": lead_record["summary"],
                     "client_id": lead_record.get("client_id"),
                 }
             )
@@ -1740,7 +1831,8 @@ async def api_widget_config(request: Request) -> JSONResponse:
             content=widget.widget_config_public_for_client(client),
             headers={"Cache-Control": "no-store"},
         )
-    return JSONResponse(content=widget.widget_config_public())
+    niche_param = (request.query_params.get("niche") or "").strip() or None
+    return JSONResponse(content=widget.widget_config_public(niche_id=niche_param))
 
 
 @app.get("/api/widget/status", include_in_schema=False)
@@ -1956,7 +2048,10 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
 # SaaS Dashboard, Calls, Leads, Settings & Webhook REST APIs
 # ---------------------------------------------------------------------------
 class LeadStatusUpdateRequest(BaseModel):
-    lead_status: Literal["new", "contacted", "converted"]
+    lead_status: Literal["new", "contacted", "converted"] | None = None
+    status: Literal["new", "contacted", "booked", "closed"] | None = None
+    score: Literal["hot", "warm", "cold", "spam"] | None = None
+    notes: str | None = Field(default=None, max_length=4000)
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -2073,10 +2168,24 @@ async def api_list_leads(
 
 @app.patch("/api/leads/{lead_id}")
 async def api_update_lead(lead_id: str, req: LeadStatusUpdateRequest, request: Request) -> dict[str, Any]:
-    """Update a lead's workflow status (new / contacted / converted)."""
+    """Update a lead's status, score, notes, or legacy lead_status (admin only)."""
     _require_session(request)
     _require_csrf_safe(request)
-    updated = db.update_lead_status(lead_id, req.lead_status)
+    updates: dict[str, Any] = {}
+    if req.lead_status is not None:
+        updates["lead_status"] = req.lead_status
+    if req.status is not None:
+        updates["status"] = req.status
+    if req.score is not None:
+        updates["score"] = req.score
+    if req.notes is not None:
+        updates["notes"] = req.notes
+    if not updates:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide at least one field to update: status, score, notes, or lead_status.",
+        )
+    updated = db.update_lead(lead_id, updates)
     if updated is None:
         raise HTTPException(status_code=404, detail="Lead not found")
     return updated
@@ -2368,6 +2477,16 @@ async def api_sarvam_lead_webhook(request: Request) -> JSONResponse:
     except Exception:
         logger.exception("Failed finalizing Sarvam inbound call row {}", call_id)
 
+    tx_text = db.get_call_transcript_text(call_id)
+    fallback = score_lead_fallback(
+        name=name,
+        phone=phone,
+        requirement=requirement,
+        preferred_slot=preferred_slot,
+        notes=notes,
+        transcript=tx_text,
+        niche=niche,
+    )
     lead_record = db.save_lead(
         call_id=call_id,
         niche=niche,
@@ -2378,8 +2497,27 @@ async def api_sarvam_lead_webhook(request: Request) -> JSONResponse:
         requirement=requirement,
         preferred_slot=preferred_slot,
         notes=notes,
+        transcript=tx_text,
+        score=fallback["score"],
+        summary=summary or fallback["summary"],
         webhook_status="not_configured",
     )
+    if s.gemini_configured:
+        scored = await score_lead(
+            name=name,
+            phone=phone,
+            requirement=requirement,
+            preferred_slot=preferred_slot,
+            notes=notes,
+            transcript=tx_text,
+            niche=niche,
+        )
+        updated_lead = db.update_lead(
+            lead_record["id"],
+            {"score": scored["score"], "summary": scored["summary"]},
+        )
+        if updated_lead is not None:
+            lead_record = updated_lead
 
     # Trigger outgoing CRM webhook sync without blocking this HTTP response.
     webhook_status, _ = schedule_lead_webhook(lead_record, request_origin=_server_origin(request))
@@ -2417,6 +2555,8 @@ class ClientCreateRequest(BaseModel):
     is_active: bool | Literal[0, 1] = 1
     monthly_voice_limit_mins: int = Field(default=150, ge=0, le=1_000_000)
     notify_phone: str = Field(default="", max_length=32)
+    quick_chips: str = Field(default="", max_length=200)
+    portal_enabled: bool | Literal[0, 1] = 1
 
 
 class ClientUpdateRequest(BaseModel):
@@ -2432,6 +2572,8 @@ class ClientUpdateRequest(BaseModel):
     is_active: bool | Literal[0, 1] | None = None
     monthly_voice_limit_mins: int | None = Field(default=None, ge=0, le=1_000_000)
     notify_phone: str | None = Field(default=None, max_length=32)
+    quick_chips: str | None = Field(default=None, max_length=200)
+    portal_enabled: bool | Literal[0, 1] | None = None
     reset_voice_usage: bool = False
 
 
@@ -2686,6 +2828,7 @@ def _client_api_payload(client: dict[str, Any], request: Request) -> dict[str, A
     slug = client["slug"]
     effective_mode, quota_exceeded = widget.get_effective_client_mode(client)
     out = dict(client)
+    out.pop("portal_pin_hash", None)
     out["lead_count"] = int(out.get("lead_count") or 0)
     out["is_active"] = 1 if out.get("is_active") else 0
     raw_limit = out.get("monthly_voice_limit_mins")
@@ -2693,10 +2836,15 @@ def _client_api_payload(client: dict[str, Any], request: Request) -> dict[str, A
     out["voice_seconds_used"] = max(0, int(out.get("voice_seconds_used") or 0))
     out["usage_month"] = str(out.get("usage_month") or "")
     out["notify_phone"] = str(out.get("notify_phone") or "")
+    out["quick_chips"] = str(out.get("quick_chips") or "")
+    raw_pe = out.get("portal_enabled")
+    out["portal_enabled"] = 1 if (raw_pe is None or raw_pe) else 0
+    out["has_portal_pin"] = bool(client.get("has_portal_pin"))
     out["effective_mode"] = effective_mode
     out["quota_exceeded"] = quota_exceeded
     out["embed_code"] = widget.build_client_embed_snippet(base_url, slug)
     out["demo_url"] = f"{base_url}/demo/{slug}"
+    out["portal_url"] = f"{base_url}/portal/{slug}"
     return out
 
 
@@ -2836,6 +2984,8 @@ async def api_create_client(req: ClientCreateRequest, request: Request) -> JSONR
         is_active=1 if req.is_active else 0,
         monthly_voice_limit_mins=req.monthly_voice_limit_mins,
         notify_phone=notify_phone,
+        quick_chips=widget.sanitize_quick_chips(req.quick_chips),
+        portal_enabled=1 if req.portal_enabled else 0,
     )
     return JSONResponse(status_code=201, content=_client_api_payload(created, request))
 
@@ -2882,6 +3032,10 @@ async def api_update_client(slug: str, req: ClientUpdateRequest, request: Reques
             updates["monthly_voice_limit_mins"] = req.monthly_voice_limit_mins
         if req.notify_phone is not None:
             updates["notify_phone"] = widget.sanitize_notify_phone(req.notify_phone)
+        if req.quick_chips is not None:
+            updates["quick_chips"] = widget.sanitize_quick_chips(req.quick_chips)
+        if req.portal_enabled is not None:
+            updates["portal_enabled"] = 1 if req.portal_enabled else 0
         if req.reset_voice_usage:
             updates["voice_seconds_used"] = 0
             updates["usage_month"] = db.current_usage_month()
@@ -2914,6 +3068,286 @@ async def api_delete_client(slug: str, request: Request) -> dict[str, Any]:
     if not db.delete_client(norm_slug):
         raise HTTPException(status_code=404, detail="Client not found")
     return {"ok": True, "deleted": norm_slug}
+
+
+# ---------------------------------------------------------------------------
+# Strictly Isolated Client Portal Auth, API & UI (Phase 3A)
+# ---------------------------------------------------------------------------
+PORTAL_SESSION_COOKIE = security.PORTAL_SESSION_COOKIE_NAME
+
+
+class PortalPinGenerateRequest(BaseModel):
+    pin: str | None = Field(default=None, max_length=16)
+
+
+class PortalLoginRequest(BaseModel):
+    pin: str = Field(min_length=1, max_length=16)
+
+
+class PortalLeadUpdateRequest(BaseModel):
+    status: Literal["new", "contacted", "booked", "closed"] | None = None
+    notes: str | None = Field(default=None, max_length=4000)
+
+
+def _portal_safe_lead(lead: dict[str, Any]) -> dict[str, Any]:
+    """Return ONLY client-portal-safe fields for a lead (no internal webhook info)."""
+    return {
+        "id": lead["id"],
+        "name": lead.get("name") or "",
+        "phone": lead.get("phone") or "",
+        "requirement": lead.get("requirement") or "",
+        "preferred_slot": lead.get("preferred_slot") or "",
+        "notes": lead.get("notes") or "",
+        "source": lead.get("source") or "voice",
+        "status": lead.get("status") or "new",
+        "score": lead.get("score") or "warm",
+        "summary": lead.get("summary") or "",
+        "transcript": lead.get("transcript") or "",
+        "created_at": lead.get("created_at") or "",
+    }
+
+
+def _require_portal_session(request: Request, slug: str) -> str:
+    """Validate ``vd_portal_session`` strictly scoped to ``slug``.
+
+    Never accepts the admin ``voicedesk_session`` cookie.
+    Returns normalized ``slug`` on success; raises 401 (missing/invalid/expired),
+    403 (cross-client slug mismatch), or 404 (client missing / portal disabled).
+    """
+    norm_slug = (slug or "").strip().lower()
+    raw_cookie = request.cookies.get(PORTAL_SESSION_COOKIE)
+    payload = security.verify_portal_session_cookie(raw_cookie)
+    if payload is None:
+        raise HTTPException(status_code=401, detail="Portal authentication required")
+    if payload["slug"] != norm_slug:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: portal session does not grant access to this client",
+        )
+    client = db.get_client(norm_slug)
+    if client is None or not client.get("portal_enabled"):
+        raise HTTPException(status_code=404, detail="Client portal not found or disabled")
+    return norm_slug
+
+
+@app.post("/api/clients/{slug}/portal-pin")
+async def api_client_set_portal_pin(slug: str, request: Request) -> JSONResponse:
+    """Admin-only: generate or set a 6-digit client portal PIN (returned once)."""
+    _require_session(request)
+    _require_csrf_safe(request)
+
+    norm_slug = (slug or "").strip().lower()
+    client = db.get_client(norm_slug)
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+
+    requested_pin: str | None = None
+    raw_body = await request.body()
+    if raw_body and raw_body.strip():
+        try:
+            body_obj = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+        if not isinstance(body_obj, dict):
+            raise HTTPException(status_code=400, detail="Request body must be a JSON object")
+        val = body_obj.get("pin")
+        if val is not None:
+            requested_pin = str(val).strip()
+
+    if requested_pin:
+        if not security.is_valid_portal_pin(requested_pin):
+            raise HTTPException(status_code=400, detail="PIN must be exactly 6 digits.")
+        pin = requested_pin
+    else:
+        pin = security.generate_portal_pin()
+
+    pin_hash = security.hash_portal_pin(pin)
+    if not db.set_client_portal_pin_hash(norm_slug, pin_hash):
+        raise HTTPException(status_code=404, detail="Client not found")
+
+    base_url = widget.widget_public_root(request.headers) or _server_origin(request)
+    return JSONResponse(
+        status_code=200,
+        content={"pin": pin, "portal_url": f"{base_url}/portal/{norm_slug}"},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/portal/{slug}", response_model=None, include_in_schema=False)
+async def client_portal_page(slug: str) -> HTMLResponse:
+    """Public Client Portal page (no admin redirect); 404 when missing or disabled."""
+    norm_slug = (slug or "").strip().lower()
+    client = db.get_client(norm_slug)
+    if client is None or not client.get("portal_enabled"):
+        return HTMLResponse(
+            status_code=404,
+            content=(
+                "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\">"
+                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0\">"
+                "<title>Portal Unavailable</title>"
+                "<style>body{margin:0;min-height:100vh;display:grid;place-items:center;"
+                "font-family:system-ui,sans-serif;background:#f8fafc;color:#334155;padding:24px;}"
+                ".c{max-width:420px;background:#fff;border:1px solid #e2e8f0;border-radius:18px;"
+                "padding:32px 24px;text-align:center;}h1{margin:0 0 8px;font-size:20px;color:#0f172a;}"
+                "p{margin:0;font-size:13.5px;color:#64748b;}</style></head>"
+                "<body><div class=\"c\"><h1>Portal Not Available</h1>"
+                "<p>This client portal does not exist or has been disabled.</p></div></body></html>"
+            ),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    brand_color = widget.sanitize_brand_color(client.get("brand_color"), default="#6366f1")
+    brand_dark = _shade_hex(brand_color, 0.72)
+    safe_name = _html.escape(str(client["business_name"]))
+    slug_js_val = _json_for_js(str(client["slug"]))
+
+    template = (_STATIC_DIR / "portal.html").read_text(encoding="utf-8")
+    page = (
+        template.replace("__PORTAL_BUSINESS_NAME__", safe_name)
+        .replace("__PORTAL_BRAND_COLOR__", brand_color)
+        .replace("__PORTAL_BRAND_DARK__", brand_dark)
+        .replace('"__PORTAL_SLUG__"', slug_js_val, 1)
+    )
+    return HTMLResponse(content=page, status_code=200, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/portal/{slug}/login")
+async def api_portal_login(slug: str, req: PortalLoginRequest, request: Request) -> JSONResponse:
+    """Rate-limited 6-digit PIN login issuing isolated ``vd_portal_session`` cookie."""
+    if _cross_origin_blocked(request):
+        return JSONResponse(
+            status_code=403,
+            content={"ok": False, "error": "Cross-origin request blocked"},
+        )
+    client_ip = _client_ip(request)
+    if security.portal_login_rate_limited(client_ip):
+        wait = max(5, int(security.portal_login_lockout_remaining(client_ip)))
+        return JSONResponse(
+            status_code=429,
+            content={"ok": False, "error": f"Too many attempts. Try again in about {wait}s."},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    norm_slug = (slug or "").strip().lower()
+    client = db.get_client(norm_slug)
+    if client is None or not client.get("portal_enabled"):
+        raise HTTPException(status_code=404, detail="Client portal not found or disabled")
+
+    stored_hash = db.get_client_portal_pin_hash(norm_slug)
+    pin = req.pin.strip()
+    if not security.is_valid_portal_pin(pin) or not security.verify_portal_pin(pin, stored_hash):
+        security.record_portal_login_failure(client_ip)
+        return JSONResponse(
+            status_code=401,
+            content={"ok": False, "error": "Invalid PIN"},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    security.reset_portal_login_failures(client_ip)
+    cookie_val = security.create_portal_session_cookie(norm_slug)
+    response = JSONResponse(
+        status_code=200,
+        content={"ok": True, "slug": norm_slug},
+        headers={"Cache-Control": "no-store"},
+    )
+    response.set_cookie(
+        key=PORTAL_SESSION_COOKIE,
+        value=cookie_val,
+        max_age=security.PORTAL_SESSION_MAX_AGE_SEC,
+        httponly=True,
+        samesite="lax",
+        secure=_cookie_secure(request),
+        path="/",
+    )
+    return response
+
+
+@app.post("/api/portal/{slug}/logout")
+async def api_portal_logout(slug: str, request: Request) -> JSONResponse:
+    """Clear the isolated ``vd_portal_session`` cookie."""
+    if _cross_origin_blocked(request):
+        return JSONResponse(
+            status_code=403,
+            content={"ok": False, "error": "Cross-origin request blocked"},
+        )
+    response = JSONResponse(
+        status_code=200,
+        content={"ok": True},
+        headers={"Cache-Control": "no-store"},
+    )
+    response.delete_cookie(
+        PORTAL_SESSION_COOKIE,
+        path="/",
+        samesite="lax",
+        secure=_cookie_secure(request),
+    )
+    return response
+
+
+@app.get("/api/portal/{slug}/overview")
+async def api_portal_overview(slug: str, request: Request) -> JSONResponse:
+    """Return strictly tenant-scoped safe client fields, KPI counts, and own leads."""
+    norm_slug = _require_portal_session(request, slug)
+    client = db.get_client(norm_slug)
+    if client is None or not client.get("portal_enabled"):
+        raise HTTPException(status_code=404, detail="Client portal not found or disabled")
+
+    effective_mode, quota_exceeded = widget.get_effective_client_mode(client)
+    kpis = db.get_client_portal_kpis(norm_slug)
+    leads = [_portal_safe_lead(row) for row in db.list_leads(client_id=norm_slug, limit=500)]
+    return JSONResponse(
+        status_code=200,
+        content={
+            "client": {
+                "slug": client["slug"],
+                "business_name": client["business_name"],
+                "brand_color": client["brand_color"],
+                "voice_seconds_used": client["voice_seconds_used"],
+                "monthly_voice_limit_mins": client["monthly_voice_limit_mins"],
+                "effective_mode": effective_mode,
+                "quota_exceeded": quota_exceeded,
+            },
+            "kpis": kpis,
+            "leads": leads,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.patch("/api/portal/{slug}/leads/{lead_id}")
+async def api_portal_update_lead(
+    slug: str,
+    lead_id: str,
+    req: PortalLeadUpdateRequest,
+    request: Request,
+) -> JSONResponse:
+    """Update ONLY ``status`` and ``notes`` on a lead owned by ``slug``."""
+    norm_slug = _require_portal_session(request, slug)
+    _require_csrf_safe(request)
+
+    lead = db.get_lead(lead_id)
+    if lead is None or (lead.get("client_id") or "").strip().lower() != norm_slug:
+        raise HTTPException(status_code=404, detail="Lead not found")
+
+    updates: dict[str, Any] = {}
+    if req.status is not None:
+        updates["status"] = req.status
+    if req.notes is not None:
+        updates["notes"] = req.notes
+    if not updates:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide at least one field to update: status or notes.",
+        )
+
+    updated = db.update_lead(lead_id, updates)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return JSONResponse(
+        status_code=200,
+        content=_portal_safe_lead(updated),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 # ---------------------------------------------------------------------------
