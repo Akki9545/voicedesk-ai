@@ -1621,6 +1621,454 @@
       to { opacity: 1; transform: translateY(0) scale(1); }
     }
 
+    /* Textarea & Form helpers */
+    .textarea {
+      min-height: 92px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13.5px;
+      line-height: 1.5;
+      width: 100%;
+      resize: vertical;
+      transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+    }
+    .textarea::placeholder { color: var(--text-muted); }
+    .textarea:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px var(--primary-ring);
+    }
+
+    .required-mark { color: var(--danger); margin-left: 2px; }
+
+    /* Clients Grid & Cards */
+    .clients-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+      gap: 16px;
+    }
+
+    .client-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-xs);
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+      transition: border-color 160ms ease, box-shadow 160ms ease, opacity 160ms ease;
+    }
+
+    .client-card:hover {
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .client-card.is-paused {
+      opacity: 0.84;
+      background: var(--surface-sunken);
+    }
+
+    .client-card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .client-identity {
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .brand-dot {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      margin-top: 4px;
+      border: 2px solid rgba(255, 255, 255, 0.9);
+      box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.14);
+    }
+
+    [data-theme="dark"] .brand-dot {
+      border-color: rgba(15, 23, 42, 0.9);
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.2);
+    }
+
+    .client-title-wrap { min-width: 0; flex: 1; }
+    .client-name {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: var(--text);
+      line-height: 1.3;
+      word-break: break-word;
+    }
+
+    .client-slug-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 4px;
+    }
+
+    .slug-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .client-toggle-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .toggle-switch {
+      position: relative;
+      width: 42px;
+      height: 24px;
+      border-radius: var(--radius-full);
+      border: 1px solid transparent;
+      background: var(--border-strong);
+      cursor: pointer;
+      padding: 0;
+      transition: background-color 160ms ease, opacity 140ms ease;
+    }
+
+    .toggle-switch::after {
+      content: '';
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+      transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .toggle-switch[aria-checked="true"] {
+      background: var(--success);
+    }
+
+    .toggle-switch[aria-checked="true"]::after {
+      transform: translateX(18px);
+    }
+
+    .toggle-switch:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
+
+    .toggle-state-label {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+    }
+    .toggle-state-label.active { color: var(--success-text); }
+
+    .client-meta-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+
+    .client-leads-link {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface-sunken);
+      color: var(--text-secondary);
+      transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+    }
+    .client-leads-link:hover {
+      border-color: var(--primary);
+      color: var(--primary-text);
+      background: var(--primary-soft);
+    }
+
+    .client-origins {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 9px 11px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-sunken);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-secondary);
+      min-width: 0;
+    }
+
+    .client-origins svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      margin-top: 2px;
+      color: var(--text-muted);
+    }
+
+    .client-origins-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 8px;
+      min-width: 0;
+      word-break: break-all;
+    }
+
+    .client-origin-item {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .client-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .client-actions-primary,
+    .client-actions-manage {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .btn-danger-ghost {
+      background: transparent;
+      color: var(--text-muted);
+    }
+    .btn-danger-ghost:hover:not(:disabled) {
+      background: var(--danger-soft);
+      color: var(--danger-text);
+    }
+
+    /* Modals */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: var(--backdrop);
+      z-index: 80;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms ease;
+    }
+
+    .modal-backdrop.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .modal {
+      width: min(640px, 100%);
+      max-height: calc(100vh - 32px);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-lg);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transform: translateY(10px) scale(0.985);
+      transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .modal.modal-sm { width: min(440px, 100%); }
+
+    .modal-backdrop.open .modal {
+      transform: translateY(0) scale(1);
+    }
+
+    .modal-header {
+      padding: 18px 22px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .modal-title {
+      margin: 0;
+      font-size: 16.5px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: var(--text);
+    }
+
+    .modal-subtitle {
+      margin: 3px 0 0;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    .modal-body {
+      padding: 20px 22px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .modal-footer {
+      padding: 14px 22px;
+      border-top: 1px solid var(--border);
+      background: var(--surface-sunken);
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .form-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .form-grid-3 {
+      display: grid;
+      grid-template-columns: 1.35fr 0.85fr 1fr;
+      gap: 12px;
+    }
+
+    .color-picker-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .color-swatch-input {
+      width: 40px;
+      height: 38px;
+      padding: 2px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .color-hex-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+    .color-hex-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      border: 1px solid rgba(15, 23, 42, 0.16);
+      display: inline-block;
+    }
+
+    .form-error {
+      padding: 10px 13px;
+      border-radius: var(--radius-sm);
+      background: var(--danger-soft);
+      border: 1px solid var(--danger-border);
+      color: var(--danger-text);
+      font-size: 12.5px;
+      font-weight: 500;
+      line-height: 1.45;
+    }
+
+    /* Client Ready Confirmation State */
+    .ready-banner {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 15px 16px;
+      border-radius: var(--radius-md);
+      background: var(--success-soft);
+      border: 1px solid var(--success-border);
+      color: var(--success-text);
+    }
+
+    .ready-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      background: var(--success);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .ready-icon svg { width: 22px; height: 22px; }
+    .ready-banner h3 { margin: 0; font-size: 16px; font-weight: 700; color: var(--success-text); }
+    .ready-banner p { margin: 2px 0 0; font-size: 12.5px; color: var(--text-secondary); }
+
+    .ready-section {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .ready-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .ready-link-box {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ready-link-box .input {
+      flex: 1;
+      min-width: 200px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--surface-sunken);
+    }
+
     /* Spinner */
     .spin {
       animation: spin 0.8s linear infinite;
@@ -1703,7 +2151,9 @@
       .kpi-card { padding: 14px 15px; }
       .kpi-value { font-size: 24px; }
       .toast-stack { bottom: 78px; right: 14px; left: 14px; max-width: none; }
-      .demo-config-grid, .embed-config-grid, .lead-summary-grid { grid-template-columns: minmax(0, 1fr); }
+      .demo-config-grid, .embed-config-grid, .lead-summary-grid, .form-grid-2, .form-grid-3 { grid-template-columns: minmax(0, 1fr); }
+      .clients-grid { grid-template-columns: minmax(0, 1fr); }
+      .modal-header, .modal-body, .modal-footer { padding-left: 16px; padding-right: 16px; }
       .status-pill .status-text-long { display: none; }
     }
 
@@ -1735,6 +2185,13 @@
             <rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/>
           </svg>
           <span class="nav-label" data-short="Overview">Overview</span>
+        </button>
+        <button type="button" class="nav-item" data-view="clients">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/>
+            <path d="M9 11h1m4 0h1m-6 4h1m4 0h1"/><path d="M10 21v-3h4v3"/>
+          </svg>
+          <span class="nav-label" data-short="Clients">Clients</span>
         </button>
         <button type="button" class="nav-item" data-view="leads">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -1923,6 +2380,42 @@
           </div>
         </section>
 
+        <!-- ===================== VIEW: CLIENTS (1-CLICK ONBOARDING) ===================== -->
+        <section id="view-clients" class="view-panel">
+          <div class="toolbar">
+            <div class="toolbar-group">
+              <div class="search-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input type="search" class="input" id="clientSearch" placeholder="Search business name, slug, or domain…" aria-label="Search clients" />
+              </div>
+              <select class="toolbar-filter" id="clientStatusFilter" aria-label="Filter clients by status">
+                <option value="">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="paused">Paused</option>
+              </select>
+              <span class="pill pill-neutral tabular" id="clientsCountSummary">0 clients</span>
+            </div>
+            <button type="button" class="btn btn-primary" id="addClientBtn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              Add Client
+            </button>
+          </div>
+
+          <div class="clients-grid" id="clientsGrid"></div>
+
+          <div class="card empty-state hidden" id="clientsEmpty">
+            <div class="empty-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/>
+                <path d="M9 11h1m4 0h1m-6 4h1m4 0h1"/><path d="M10 21v-3h4v3"/>
+              </svg>
+            </div>
+            <h3 class="empty-title" id="clientsEmptyTitle">No clients onboarded yet</h3>
+            <p class="empty-desc" id="clientsEmptyDesc">Create your first client in 1 click to get an instant embed script and a shareable WhatsApp demo link.</p>
+            <button type="button" class="btn btn-primary btn-sm" id="clientsEmptyAction">+ Add Client</button>
+          </div>
+        </section>
+
         <!-- ===================== VIEW: LEADS CRM ===================== -->
         <section id="view-leads" class="view-panel">
           <div class="toolbar">
@@ -1931,6 +2424,9 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                 <input type="search" class="input" id="leadSearch" placeholder="Search name, phone, requirement, business…" aria-label="Search leads" />
               </div>
+              <select class="toolbar-filter" id="leadClientFilter" aria-label="Filter leads by client">
+                <option value="">All Clients</option>
+              </select>
               <select class="toolbar-filter" id="leadNicheFilter" aria-label="Filter leads by niche">
                 <option value="">All Niches</option>
               </select>
@@ -2358,6 +2854,177 @@
     <div class="drawer-body" id="drawerBody"></div>
   </aside>
 
+  <!-- Add / Edit Client Onboarding Modal -->
+  <div class="modal-backdrop" id="clientModalBackdrop" aria-hidden="true">
+    <div class="modal" id="clientModal" role="dialog" aria-modal="true" aria-labelledby="clientModalTitle">
+      <div class="modal-header">
+        <div style="min-width:0;">
+          <h2 class="modal-title" id="clientModalTitle">Add Client (1-Click Onboarding)</h2>
+          <p class="modal-subtitle" id="clientModalSubtitle">Auto-generates an isolated embed script, CSP origin entry, and live demo URL.</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-icon" id="closeClientModalBtn" aria-label="Close client modal">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <form id="clientForm" novalidate style="display:flex;flex-direction:column;min-height:0;flex:1;">
+        <div class="modal-body">
+          <div class="form-error hidden" id="clientFormError" role="alert"></div>
+
+          <div class="field">
+            <label for="clientBusinessName">Business Name <span class="required-mark">*</span></label>
+            <input type="text" class="input" id="clientBusinessName" placeholder="e.g. Smile 32 Dental Clinic" maxlength="200" required />
+            <span class="field-hint hidden" id="clientSlugReadonlyWrap">Client slug: <code class="slug-badge" id="clientSlugReadonly"></code></span>
+          </div>
+
+          <div class="field">
+            <label for="clientAllowedOrigins">Website URL / Allowed Origin</label>
+            <input type="text" class="input" id="clientAllowedOrigins" placeholder="https://clinic.softwarepro.online" maxlength="2048" />
+            <span class="field-hint">Accepts full URLs (normalized automatically to origin). Separate multiple domains with commas, or leave blank to pitch via Demo Link first.</span>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="clientNiche">Niche Template</label>
+              <select class="select" id="clientNiche">
+                <option value="dental">Dental Clinic</option>
+                <option value="real_estate">Real Estate</option>
+                <option value="salon_spa">Salon / Spa</option>
+                <option value="coaching">Coaching / Institute</option>
+                <option value="hospital">Hospital</option>
+                <option value="software_agency">Software Agency</option>
+                <option value="general">General</option>
+                <optgroup label="More Templates">
+                  <option value="skin_hair">Skin &amp; Hair Clinic</option>
+                  <option value="solar_interior">Solar Rooftop &amp; Interiors</option>
+                  <option value="loan_finance">Loan &amp; Credit Card Desk</option>
+                </optgroup>
+              </select>
+            </div>
+            <div class="field">
+              <label for="clientLanguage">Default Language</label>
+              <select class="select" id="clientLanguage">
+                <option value="hi-IN" selected>Hindi</option>
+                <option value="mr-IN">Marathi</option>
+                <option value="en-IN">English</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-grid-3">
+            <div class="field">
+              <label for="clientBrandColor">Brand Color</label>
+              <div class="color-picker-row">
+                <input type="color" class="color-swatch-input" id="clientBrandColorPicker" value="#6366f1" aria-label="Pick brand color" />
+                <input type="text" class="input" id="clientBrandColor" value="#6366f1" placeholder="#6366f1" maxlength="7" style="font-family:var(--font-mono);" />
+              </div>
+              <span class="color-hex-badge"><i class="color-hex-dot" id="clientBrandColorDot" style="background:#6366f1;"></i><span id="clientBrandColorPreview">#6366f1</span></span>
+            </div>
+            <div class="field">
+              <label for="clientMaxSeconds">Call Cap (sec)</label>
+              <input type="number" class="input tabular" id="clientMaxSeconds" value="60" min="1" max="90" step="1" required />
+              <span class="field-hint">1–90 sec (default 60)</span>
+            </div>
+            <div class="field">
+              <label for="clientMode">Mode</label>
+              <select class="select" id="clientMode">
+                <option value="both" selected>Voice + Chat</option>
+                <option value="chat">Chat Only</option>
+                <option value="voice">Voice Only</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="clientSystemPrompt">Custom AI Prompt <span style="font-weight:400;color:var(--text-muted);">(optional)</span></label>
+            <textarea class="textarea" id="clientSystemPrompt" maxlength="8000" placeholder="Leave blank to use default niche prompt, or paste clinic timings/pricing/rules"></textarea>
+          </div>
+
+          <div class="field">
+            <label for="clientWebhookUrl">Webhook URL <span style="font-weight:400;color:var(--text-muted);">(optional)</span></label>
+            <input type="url" class="input" id="clientWebhookUrl" maxlength="2048" placeholder="https://your-crm.com/api/voice-leads" />
+            <span class="field-hint">Overrides the global CRM webhook only for leads captured by this client.</span>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="cancelClientModalBtn">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="saveClientBtn">Create Client</button>
+        </div>
+      </form>
+
+      <!-- Instant Confirmation State after POST /api/clients -->
+      <div id="clientReadyPanel" class="hidden" style="display:flex;flex-direction:column;min-height:0;flex:1;">
+        <div class="modal-body">
+          <div class="ready-banner">
+            <div class="ready-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+            </div>
+            <div style="min-width:0;">
+              <h3>Client Ready!</h3>
+              <p id="readyClientSummary">Your new client is live and ready to embed or share.</p>
+            </div>
+          </div>
+
+          <div class="ready-section">
+            <div class="ready-section-head">
+              <span class="field-label">1-Line Embed Script</span>
+              <button type="button" class="btn btn-primary btn-sm" id="copyReadyEmbedBtn">Copy Embed Script</button>
+            </div>
+            <div class="code-box">
+              <pre id="readyEmbedCode" style="white-space:pre-wrap;word-break:break-all;"></pre>
+            </div>
+            <span class="field-hint">Paste this line into the client website's <code>&lt;head&gt;</code> or before <code>&lt;/body&gt;</code>. Their allowed origin is auto-enabled immediately.</span>
+          </div>
+
+          <div class="ready-section">
+            <div class="ready-section-head">
+              <span class="field-label">WhatsApp Pitch Demo Link</span>
+              <a class="btn btn-ghost btn-sm" id="openReadyDemoBtn" href="#" target="_blank" rel="noopener noreferrer">Open Demo ↗</a>
+            </div>
+            <div class="ready-link-box">
+              <input type="text" class="input" id="readyDemoUrl" readonly aria-label="Demo page URL" />
+              <button type="button" class="btn btn-whatsapp" id="copyReadyDemoBtn">Copy WhatsApp Demo Link</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="addAnotherClientBtn">+ Add Another</button>
+          <button type="button" class="btn btn-primary" id="doneClientReadyBtn">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete Client Confirmation Modal -->
+  <div class="modal-backdrop" id="deleteClientModalBackdrop" aria-hidden="true">
+    <div class="modal modal-sm" id="deleteClientModal" role="dialog" aria-modal="true" aria-labelledby="deleteClientTitle">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="deleteClientTitle">Delete Client?</h2>
+          <p class="modal-subtitle">This immediately disables their embed script and demo link.</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-icon" id="closeDeleteClientModalBtn" aria-label="Close delete confirmation">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p style="margin:0;font-size:13.5px;line-height:1.55;color:var(--text-secondary);">
+          Are you sure you want to delete <strong id="deleteClientName" style="color:var(--text);">this client</strong>
+          (<code class="slug-badge" id="deleteClientSlug"></code>)?
+        </p>
+        <p style="margin:0;font-size:12.5px;color:var(--text-muted);">
+          Existing leads captured for this client will remain safely preserved in <strong>Leads CRM</strong>.
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="cancelDeleteClientBtn">Cancel</button>
+        <button type="button" class="btn btn-danger" id="confirmDeleteClientBtn">Delete Client</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Stack -->
   <div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="false"></div>
 
@@ -2383,10 +3050,17 @@
 
       const VIEW_META = {
         overview: { title: 'Overview', subtitle: 'AI call volume, booked leads, and conversion performance' },
+        clients: { title: 'Clients', subtitle: '1-click onboarding, embed scripts, live demos, and instant access control' },
         leads: { title: 'Leads CRM', subtitle: 'Review, qualify, follow up on WhatsApp, and sync captured leads' },
         calls: { title: 'Call History', subtitle: 'Inspect every voice and chat session with full transcripts' },
         demo: { title: 'Live AI Demo', subtitle: 'Experience real-time multilingual calling directly in your browser' },
         integrations: { title: 'Integrations & Webhook', subtitle: 'Connect your CRM webhook and embed the AI Call Widget on your site' },
+      };
+
+      const CLIENT_MODE_META = {
+        both: { label: 'Voice + Chat', cls: 'pill-primary' },
+        chat: { label: 'Chat Only', cls: 'pill-info' },
+        voice: { label: 'Voice Only', cls: 'pill-warning' },
       };
 
       const $ = id => document.getElementById(id);
@@ -2584,6 +3258,11 @@
         activeView: 'overview',
         niches: [],
         nichesById: {},
+        clients: [],
+        editingClientSlug: null,
+        deletingClient: null,
+        readyClient: null,
+        savingClient: false,
         health: null,
         settings: null,
         sampleRate: 16000,
@@ -2647,7 +3326,11 @@
           history.replaceState(null, '', `#${view}`);
         }
         if (view === 'overview') loadOverview();
-        else if (view === 'leads') loadLeads();
+        else if (view === 'clients') loadClients();
+        else if (view === 'leads') {
+          loadClients({ silent: true });
+          loadLeads();
+        }
         else if (view === 'calls') loadCalls();
         else if (view === 'integrations') loadIntegrations();
       }
@@ -2664,6 +3347,7 @@
 
       $('jumpFailedHooksBtn').addEventListener('click', () => {
         $('leadWebhookFilter').value = 'failed';
+        $('leadClientFilter').value = '';
         $('leadNicheFilter').value = '';
         $('leadSearch').value = '';
         switchView('leads');
@@ -2672,7 +3356,11 @@
       $('refreshBtn').addEventListener('click', () => {
         loadHealth();
         if (state.activeView === 'overview') loadOverview();
-        else if (state.activeView === 'leads') loadLeads();
+        else if (state.activeView === 'clients') loadClients();
+        else if (state.activeView === 'leads') {
+          loadClients({ silent: true });
+          loadLeads();
+        }
         else if (state.activeView === 'calls') loadCalls();
         else if (state.activeView === 'integrations') loadIntegrations();
         showToast('info', 'Refreshed', 'Latest workspace data loaded.');
@@ -2874,15 +3562,584 @@
         }).join('')}</div>`;
       }
 
+      // ---------- Clients (1-Click Onboarding) ----------
+      function safeHexColor(raw, fallback = '#6366f1') {
+        const val = String(raw || '').trim();
+        if (!/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(val)) return fallback;
+        if (val.length === 4) {
+          return `#${val[1]}${val[1]}${val[2]}${val[2]}${val[3]}${val[3]}`.toLowerCase();
+        }
+        return val.toLowerCase();
+      }
+
+      function safeHttpOrRelativeUrl(raw) {
+        const val = String(raw || '').trim();
+        if (!val) return '';
+        if (val.startsWith('/') && !val.startsWith('//')) return val;
+        try {
+          const parsed = new URL(val);
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.href;
+        } catch (_) {}
+        return '';
+      }
+
+      function getClientModeMeta(mode) {
+        const key = String(mode || 'both').toLowerCase();
+        return CLIENT_MODE_META[key] || CLIENT_MODE_META.both;
+      }
+
+      function getClientEmbedCode(client) {
+        if (client && client.embed_code) return String(client.embed_code);
+        const slug = String((client && client.slug) || '').trim();
+        return `<script src="${location.origin}/widget.js?client=${slug}" async><\/script>`;
+      }
+
+      function getClientDemoUrl(client) {
+        const safeApiUrl = safeHttpOrRelativeUrl(client && client.demo_url);
+        if (safeApiUrl) return safeApiUrl;
+        const slug = encodeURIComponent(String((client && client.slug) || '').trim());
+        return `${location.origin}/demo/${slug}`;
+      }
+
+      function normalizeClientNicheId(raw) {
+        const key = String(raw || '').trim().toLowerCase();
+        if (key === 'dental_clinic') return 'dental';
+        return key || 'dental';
+      }
+
+      function populateClientFilterSelect() {
+        const sel = $('leadClientFilter');
+        if (!sel) return;
+        const prev = sel.value;
+        sel.innerHTML = '';
+        const allOpt = document.createElement('option');
+        allOpt.value = '';
+        allOpt.textContent = 'All Clients';
+        sel.appendChild(allOpt);
+        for (const c of state.clients) {
+          const opt = document.createElement('option');
+          opt.value = c.slug;
+          opt.textContent = `${c.business_name} (${c.slug})`;
+          sel.appendChild(opt);
+        }
+        if (prev && [...sel.options].some(o => o.value === prev)) {
+          sel.value = prev;
+        }
+      }
+
+      async function loadClients({ silent = false } = {}) {
+        try {
+          const rows = await apiJson('/api/clients');
+          state.clients = Array.isArray(rows) ? rows : [];
+          populateClientFilterSelect();
+          renderClientsGrid();
+        } catch (err) {
+          if (!silent) showToast('error', 'Failed to load clients', err.message);
+        }
+      }
+
+      function updateClientsCountSummary() {
+        const total = state.clients.length;
+        const active = state.clients.filter(c => Boolean(c.is_active)).length;
+        $('clientsCountSummary').textContent = total === 0
+          ? '0 clients'
+          : `${active} active · ${total} total`;
+      }
+
+      function renderClientsGrid() {
+        updateClientsCountSummary();
+        const grid = $('clientsGrid');
+        const empty = $('clientsEmpty');
+        const search = $('clientSearch').value.trim().toLowerCase();
+        const statusFilter = $('clientStatusFilter').value;
+
+        const filtered = state.clients.filter(c => {
+          if (statusFilter === 'active' && !c.is_active) return false;
+          if (statusFilter === 'paused' && c.is_active) return false;
+          if (search) {
+            const hay = `${c.business_name || ''} ${c.slug || ''} ${c.allowed_origins || ''} ${c.niche || ''}`.toLowerCase();
+            if (!hay.includes(search)) return false;
+          }
+          return true;
+        });
+
+        const hasFilters = Boolean(search || statusFilter);
+        if (!filtered.length) {
+          grid.innerHTML = '';
+          grid.classList.add('hidden');
+          empty.classList.remove('hidden');
+          const actionBtn = $('clientsEmptyAction');
+          if (hasFilters) {
+            $('clientsEmptyTitle').textContent = 'No matching clients';
+            $('clientsEmptyDesc').textContent = 'Try adjusting your search query or clearing the status filter.';
+            actionBtn.textContent = 'Clear Filters';
+            actionBtn.onclick = () => {
+              $('clientSearch').value = '';
+              $('clientStatusFilter').value = '';
+              renderClientsGrid();
+            };
+          } else {
+            $('clientsEmptyTitle').textContent = 'No clients onboarded yet';
+            $('clientsEmptyDesc').textContent = 'Create your first client in 1 click to get an instant embed script and a shareable WhatsApp demo link.';
+            actionBtn.textContent = '+ Add Client';
+            actionBtn.onclick = () => openAddClientModal();
+          }
+          return;
+        }
+
+        empty.classList.add('hidden');
+        grid.classList.remove('hidden');
+
+        grid.innerHTML = filtered.map(c => {
+          const isActive = Boolean(c.is_active);
+          const color = safeHexColor(c.brand_color);
+          const modeMeta = getClientModeMeta(c.mode);
+          const langLabel = LANGUAGE_LABELS[c.default_language] || c.default_language || 'Hindi';
+          const leadCount = Number(c.lead_count || 0);
+          const maxSeconds = Number(c.max_seconds || 60);
+          const demoUrl = getClientDemoUrl(c);
+          const origins = String(c.allowed_origins || '')
+            .split(',')
+            .map(s => s.trim())
+            .filter(Boolean);
+          const originHtml = origins.length
+            ? origins.map(o => `<span class="client-origin-item" title="${escapeHtml(o)}">${escapeHtml(o)}</span>`).join('')
+            : '<span style="color:var(--text-muted);font-style:italic;">Demo link only (no website origin yet)</span>';
+
+          return `
+            <article class="client-card${isActive ? '' : ' is-paused'}" data-client-slug="${escapeHtml(c.slug)}">
+              <div class="client-card-head">
+                <div class="client-identity">
+                  <span class="brand-dot" style="background:${color};" title="Brand color ${escapeHtml(color)}" aria-hidden="true"></span>
+                  <div class="client-title-wrap">
+                    <h3 class="client-name">${escapeHtml(c.business_name)}</h3>
+                    <div class="client-slug-row">
+                      <span class="slug-badge" title="Client slug">${escapeHtml(c.slug)}</span>
+                      <span class="field-hint">${escapeHtml(getNicheLabel(c.niche))} · ${escapeHtml(langLabel)}</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="client-toggle-wrap">
+                  <button
+                    type="button"
+                    class="toggle-switch"
+                    role="switch"
+                    aria-checked="${isActive ? 'true' : 'false'}"
+                    aria-label="Toggle ${escapeHtml(c.business_name)} active status"
+                    data-toggle-slug="${escapeHtml(c.slug)}"
+                    title="${isActive ? 'Pause client widget & demo' : 'Activate client widget & demo'}"
+                  ></button>
+                  <span class="toggle-state-label${isActive ? ' active' : ''}">${isActive ? 'Active' : 'Paused'}</span>
+                </div>
+              </div>
+
+              <div class="client-origins">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/>
+                  <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+                </svg>
+                <div class="client-origins-list">${originHtml}</div>
+              </div>
+
+              <div class="client-meta-row">
+                <span class="pill ${modeMeta.cls}">${escapeHtml(modeMeta.label)}</span>
+                <span class="pill pill-neutral tabular">${maxSeconds}s cap</span>
+                <button type="button" class="pill client-leads-link tabular" data-client-leads="${escapeHtml(c.slug)}" title="View leads for ${escapeHtml(c.business_name)}">
+                  ${leadCount} ${leadCount === 1 ? 'lead' : 'leads'}
+                </button>
+              </div>
+
+              <div class="client-actions">
+                <div class="client-actions-primary">
+                  <button type="button" class="btn btn-primary btn-sm copy-client-script-btn" data-slug="${escapeHtml(c.slug)}" title="Copy 1-line embed script">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                    Copy 1-Line Script
+                  </button>
+                  <a href="${escapeHtml(demoUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" title="Open live preview demo in a new tab">
+                    Open Demo ↗
+                  </a>
+                  <button type="button" class="btn btn-whatsapp btn-sm copy-client-demo-btn" data-slug="${escapeHtml(c.slug)}" title="Copy demo URL for WhatsApp pitching">
+                    Copy Demo Link
+                  </button>
+                </div>
+                <div class="client-actions-manage">
+                  <button type="button" class="btn btn-ghost btn-sm edit-client-btn" data-slug="${escapeHtml(c.slug)}" title="Edit client">Edit</button>
+                  <button type="button" class="btn btn-danger-ghost btn-sm delete-client-btn" data-slug="${escapeHtml(c.slug)}" title="Delete client">Delete</button>
+                </div>
+              </div>
+            </article>`;
+        }).join('');
+      }
+
+      function syncBrandColorUI(raw) {
+        const cleaned = String(raw || '').trim();
+        const valid = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(cleaned);
+        if (valid) {
+          const hex = safeHexColor(cleaned);
+          $('clientBrandColorPicker').value = hex;
+          $('clientBrandColorDot').style.background = hex;
+          $('clientBrandColorPreview').textContent = hex;
+        } else {
+          $('clientBrandColorPreview').textContent = cleaned || 'invalid';
+        }
+      }
+
+      function setClientFormError(msg) {
+        const box = $('clientFormError');
+        if (!msg) {
+          box.textContent = '';
+          box.classList.add('hidden');
+        } else {
+          box.textContent = msg;
+          box.classList.remove('hidden');
+        }
+      }
+
+      function showClientModalPanel(panel) {
+        const isReady = panel === 'ready';
+        $('clientForm').classList.toggle('hidden', isReady);
+        $('clientReadyPanel').classList.toggle('hidden', !isReady);
+      }
+
+      function ensureClientNicheOption(value) {
+        const sel = $('clientNiche');
+        const target = normalizeClientNicheId(value);
+        if ([...sel.options].some(o => o.value === target)) {
+          sel.value = target;
+          return;
+        }
+        const opt = document.createElement('option');
+        opt.value = target;
+        opt.textContent = getNicheLabel(target);
+        sel.appendChild(opt);
+        sel.value = target;
+      }
+
+      function openAddClientModal() {
+        state.editingClientSlug = null;
+        state.readyClient = null;
+        setClientFormError('');
+        $('clientModalTitle').textContent = 'Add Client (1-Click Onboarding)';
+        $('clientModalSubtitle').textContent = 'Auto-generates an isolated embed script, CSP origin entry, and live demo URL.';
+        $('saveClientBtn').textContent = 'Create Client';
+        $('clientSlugReadonlyWrap').classList.add('hidden');
+        $('clientBusinessName').value = '';
+        $('clientAllowedOrigins').value = '';
+        $('clientNiche').value = 'dental';
+        $('clientLanguage').value = 'hi-IN';
+        $('clientBrandColor').value = '#6366f1';
+        syncBrandColorUI('#6366f1');
+        $('clientMaxSeconds').value = '60';
+        $('clientMode').value = 'both';
+        $('clientSystemPrompt').value = '';
+        $('clientWebhookUrl').value = '';
+        showClientModalPanel('form');
+        $('clientModalBackdrop').classList.add('open');
+        $('clientModalBackdrop').setAttribute('aria-hidden', 'false');
+        setTimeout(() => $('clientBusinessName').focus(), 40);
+      }
+
+      function openEditClientModal(client) {
+        if (!client) return;
+        state.editingClientSlug = client.slug;
+        state.readyClient = null;
+        setClientFormError('');
+        $('clientModalTitle').textContent = 'Edit Client';
+        $('clientModalSubtitle').textContent = 'Changes apply immediately to the live widget and demo link.';
+        $('saveClientBtn').textContent = 'Save Changes';
+        $('clientSlugReadonly').textContent = client.slug;
+        $('clientSlugReadonlyWrap').classList.remove('hidden');
+        $('clientBusinessName').value = client.business_name || '';
+        $('clientAllowedOrigins').value = client.allowed_origins || '';
+        ensureClientNicheOption(client.niche || 'dental');
+        $('clientLanguage').value = client.default_language || 'hi-IN';
+        const color = safeHexColor(client.brand_color);
+        $('clientBrandColor').value = color;
+        syncBrandColorUI(color);
+        $('clientMaxSeconds').value = String(client.max_seconds || 60);
+        $('clientMode').value = client.mode || 'both';
+        $('clientSystemPrompt').value = client.system_prompt || '';
+        $('clientWebhookUrl').value = client.webhook_url || '';
+        showClientModalPanel('form');
+        $('clientModalBackdrop').classList.add('open');
+        $('clientModalBackdrop').setAttribute('aria-hidden', 'false');
+        setTimeout(() => $('clientBusinessName').focus(), 40);
+      }
+
+      function closeClientModal() {
+        if (state.savingClient) return;
+        $('clientModalBackdrop').classList.remove('open');
+        $('clientModalBackdrop').setAttribute('aria-hidden', 'true');
+        state.editingClientSlug = null;
+        state.readyClient = null;
+      }
+
+      function showClientReadyState(client) {
+        state.readyClient = client;
+        const modeMeta = getClientModeMeta(client.mode);
+        const demoUrl = getClientDemoUrl(client);
+        const originNote = client.allowed_origins
+          ? `Allowed: ${client.allowed_origins}`
+          : 'Demo link ready (add a website origin anytime)';
+        $('clientModalTitle').textContent = 'Onboarding Complete';
+        $('clientModalSubtitle').textContent = `${client.business_name} is live with zero redeploy.`;
+        $('readyClientSummary').textContent = `${client.business_name} (${client.slug}) · ${modeMeta.label} · ${client.max_seconds}s cap · ${originNote}`;
+        $('readyEmbedCode').textContent = getClientEmbedCode(client);
+        $('readyDemoUrl').value = demoUrl;
+        $('openReadyDemoBtn').href = demoUrl;
+        showClientModalPanel('ready');
+      }
+
+      function openDeleteClientModal(client) {
+        if (!client) return;
+        state.deletingClient = client;
+        $('deleteClientName').textContent = client.business_name || client.slug;
+        $('deleteClientSlug').textContent = client.slug;
+        $('deleteClientModalBackdrop').classList.add('open');
+        $('deleteClientModalBackdrop').setAttribute('aria-hidden', 'false');
+      }
+
+      function closeDeleteClientModal() {
+        $('deleteClientModalBackdrop').classList.remove('open');
+        $('deleteClientModalBackdrop').setAttribute('aria-hidden', 'true');
+        state.deletingClient = null;
+      }
+
+      $('addClientBtn').addEventListener('click', openAddClientModal);
+      $('closeClientModalBtn').addEventListener('click', closeClientModal);
+      $('cancelClientModalBtn').addEventListener('click', closeClientModal);
+      $('clientModalBackdrop').addEventListener('click', e => {
+        if (e.target === $('clientModalBackdrop')) closeClientModal();
+      });
+
+      $('closeDeleteClientModalBtn').addEventListener('click', closeDeleteClientModal);
+      $('cancelDeleteClientBtn').addEventListener('click', closeDeleteClientModal);
+      $('deleteClientModalBackdrop').addEventListener('click', e => {
+        if (e.target === $('deleteClientModalBackdrop')) closeDeleteClientModal();
+      });
+
+      $('clientBrandColorPicker').addEventListener('input', e => {
+        const hex = safeHexColor(e.target.value);
+        $('clientBrandColor').value = hex;
+        syncBrandColorUI(hex);
+      });
+      $('clientBrandColor').addEventListener('input', e => {
+        syncBrandColorUI(e.target.value);
+      });
+
+      $('clientSearch').addEventListener('input', renderClientsGrid);
+      $('clientStatusFilter').addEventListener('change', renderClientsGrid);
+
+      $('clientForm').addEventListener('submit', async e => {
+        e.preventDefault();
+        setClientFormError('');
+        const businessName = $('clientBusinessName').value.trim();
+        if (!businessName) {
+          setClientFormError('Business Name is required.');
+          $('clientBusinessName').focus();
+          return;
+        }
+        const rawColor = $('clientBrandColor').value.trim() || '#6366f1';
+        if (!/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(rawColor)) {
+          setClientFormError('Brand color must be a valid hex value like #6366f1 or #0d9488.');
+          $('clientBrandColor').focus();
+          return;
+        }
+        const maxSec = parseInt($('clientMaxSeconds').value, 10);
+        if (!Number.isFinite(maxSec) || maxSec < 1 || maxSec > 90) {
+          setClientFormError('Call Cap must be between 1 and 90 seconds.');
+          $('clientMaxSeconds').focus();
+          return;
+        }
+
+        const payload = {
+          business_name: businessName,
+          allowed_origins: $('clientAllowedOrigins').value.trim(),
+          niche: $('clientNiche').value,
+          default_language: $('clientLanguage').value,
+          brand_color: safeHexColor(rawColor),
+          max_seconds: maxSec,
+          mode: $('clientMode').value,
+          system_prompt: $('clientSystemPrompt').value,
+          webhook_url: $('clientWebhookUrl').value.trim(),
+        };
+
+        const isEdit = Boolean(state.editingClientSlug);
+        const submitBtn = $('saveClientBtn');
+        state.savingClient = true;
+        submitBtn.disabled = true;
+        submitBtn.textContent = isEdit ? 'Saving…' : 'Creating…';
+
+        try {
+          if (isEdit) {
+            const updated = await apiJson(`/api/clients/${encodeURIComponent(state.editingClientSlug)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            state.savingClient = false;
+            closeClientModal();
+            showToast('success', 'Client updated', `${updated.business_name} settings saved.`);
+            await loadClients({ silent: true });
+          } else {
+            const created = await apiJson('/api/clients', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            state.savingClient = false;
+            showToast('success', 'Client Ready!', `${created.business_name} onboarded in 1 click.`);
+            showClientReadyState(created);
+            await loadClients({ silent: true });
+          }
+        } catch (err) {
+          setClientFormError(err.message || 'Could not save client.');
+        } finally {
+          state.savingClient = false;
+          submitBtn.disabled = false;
+          submitBtn.textContent = isEdit ? 'Save Changes' : 'Create Client';
+        }
+      });
+
+      $('copyReadyEmbedBtn').addEventListener('click', async () => {
+        if (!state.readyClient) return;
+        const ok = await copyText(getClientEmbedCode(state.readyClient));
+        showToast(ok ? 'success' : 'error', ok ? 'Embed script copied' : 'Copy failed', ok ? 'Paste the 1-line script into the client website.' : 'Please select and copy manually.');
+      });
+
+      $('copyReadyDemoBtn').addEventListener('click', async () => {
+        if (!state.readyClient) return;
+        const ok = await copyText(getClientDemoUrl(state.readyClient));
+        showToast(ok ? 'success' : 'error', ok ? 'Demo link copied' : 'Copy failed', ok ? 'Ready to paste into WhatsApp!' : 'Please copy the URL manually.');
+      });
+
+      $('addAnotherClientBtn').addEventListener('click', openAddClientModal);
+      $('doneClientReadyBtn').addEventListener('click', closeClientModal);
+
+      $('clientsGrid').addEventListener('click', async e => {
+        const toggleBtn = e.target.closest('.toggle-switch[data-toggle-slug]');
+        if (toggleBtn) {
+          const slug = toggleBtn.dataset.toggleSlug;
+          const client = state.clients.find(c => c.slug === slug);
+          if (!client) return;
+          const prevActive = Boolean(client.is_active);
+          const nextActive = !prevActive;
+
+          // Instant optimistic UI update.
+          client.is_active = nextActive ? 1 : 0;
+          toggleBtn.disabled = true;
+          toggleBtn.setAttribute('aria-checked', String(nextActive));
+          const card = toggleBtn.closest('.client-card');
+          if (card) card.classList.toggle('is-paused', !nextActive);
+          const label = card ? card.querySelector('.toggle-state-label') : null;
+          if (label) {
+            label.textContent = nextActive ? 'Active' : 'Paused';
+            label.classList.toggle('active', nextActive);
+          }
+          updateClientsCountSummary();
+
+          try {
+            const updated = await apiJson(`/api/clients/${encodeURIComponent(slug)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ is_active: nextActive ? 1 : 0 }),
+            });
+            client.is_active = updated.is_active ? 1 : 0;
+            showToast(
+              nextActive ? 'success' : 'info',
+              nextActive ? 'Client Activated' : 'Client Paused',
+              nextActive
+                ? `${client.business_name} widget and demo link are live.`
+                : `${client.business_name} widget and demo link are paused immediately.`
+            );
+          } catch (err) {
+            client.is_active = prevActive ? 1 : 0;
+            renderClientsGrid();
+            showToast('error', 'Could not update status', err.message);
+          } finally {
+            toggleBtn.disabled = false;
+            updateClientsCountSummary();
+          }
+          return;
+        }
+
+        const copyScriptBtn = e.target.closest('.copy-client-script-btn');
+        if (copyScriptBtn) {
+          const client = state.clients.find(c => c.slug === copyScriptBtn.dataset.slug);
+          if (!client) return;
+          const ok = await copyText(getClientEmbedCode(client));
+          showToast(ok ? 'success' : 'error', ok ? '1-line script copied' : 'Copy failed', ok ? `${client.business_name} embed tag copied to clipboard.` : 'Please copy manually.');
+          return;
+        }
+
+        const copyDemoBtn = e.target.closest('.copy-client-demo-btn');
+        if (copyDemoBtn) {
+          const client = state.clients.find(c => c.slug === copyDemoBtn.dataset.slug);
+          if (!client) return;
+          const ok = await copyText(getClientDemoUrl(client));
+          showToast(ok ? 'success' : 'error', ok ? 'Demo link copied' : 'Copy failed', ok ? 'Share this link on WhatsApp to pitch the live demo.' : 'Please copy manually.');
+          return;
+        }
+
+        const editBtn = e.target.closest('.edit-client-btn');
+        if (editBtn) {
+          const client = state.clients.find(c => c.slug === editBtn.dataset.slug);
+          if (client) openEditClientModal(client);
+          return;
+        }
+
+        const delBtn = e.target.closest('.delete-client-btn');
+        if (delBtn) {
+          const client = state.clients.find(c => c.slug === delBtn.dataset.slug);
+          if (client) openDeleteClientModal(client);
+          return;
+        }
+
+        const leadsBtn = e.target.closest('.client-leads-link[data-client-leads]');
+        if (leadsBtn) {
+          const slug = leadsBtn.dataset.clientLeads;
+          $('leadSearch').value = '';
+          $('leadNicheFilter').value = '';
+          $('leadWebhookFilter').value = '';
+          populateClientFilterSelect();
+          $('leadClientFilter').value = slug;
+          switchView('leads');
+        }
+      });
+
+      $('confirmDeleteClientBtn').addEventListener('click', async () => {
+        const target = state.deletingClient;
+        if (!target) return;
+        const btn = $('confirmDeleteClientBtn');
+        btn.disabled = true;
+        btn.textContent = 'Deleting…';
+        try {
+          await apiJson(`/api/clients/${encodeURIComponent(target.slug)}`, { method: 'DELETE' });
+          if ($('leadClientFilter').value === target.slug) {
+            $('leadClientFilter').value = '';
+          }
+          closeDeleteClientModal();
+          showToast('success', 'Client deleted', `${target.business_name} removed. Existing leads were kept.`);
+          await loadClients({ silent: true });
+        } catch (err) {
+          showToast('error', 'Failed to delete client', err.message);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Delete Client';
+        }
+      });
+
       // ---------- Leads CRM ----------
       let lastLeads = [];
 
       async function loadLeads() {
         const search = $('leadSearch').value.trim();
+        const clientId = $('leadClientFilter').value;
         const niche = $('leadNicheFilter').value;
         const webhookStatus = $('leadWebhookFilter').value;
         const qs = new URLSearchParams();
         if (search) qs.set('search', search);
+        if (clientId) qs.set('client_id', clientId);
         if (niche) qs.set('niche', niche);
         if (webhookStatus) qs.set('webhook_status', webhookStatus);
         qs.set('limit', '200');
@@ -2890,7 +4147,7 @@
         try {
           const leads = await apiJson(`/api/leads?${qs.toString()}`);
           lastLeads = Array.isArray(leads) ? leads : [];
-          renderLeadsTable(lastLeads, Boolean(search || niche || webhookStatus));
+          renderLeadsTable(lastLeads, Boolean(search || clientId || niche || webhookStatus));
         } catch (err) {
           showToast('error', 'Failed to load leads', err.message);
         }
@@ -2912,6 +4169,7 @@
             actionBtn.removeAttribute('data-goto');
             actionBtn.onclick = () => {
               $('leadSearch').value = '';
+              $('leadClientFilter').value = '';
               $('leadNicheFilter').value = '';
               $('leadWebhookFilter').value = '';
               loadLeads();
@@ -2943,14 +4201,19 @@
             <tr data-lead-id="${escapeHtml(l.id)}">
               <td>
                 <div class="cell-primary">${escapeHtml(l.business_name || '—')}</div>
-                <div style="margin-top:4px;"><span class="pill pill-neutral">${escapeHtml(getNicheLabel(l.niche))}</span></div>
+                <div style="margin-top:4px;display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+                  <span class="pill pill-neutral">${escapeHtml(getNicheLabel(l.niche))}</span>
+                  ${l.client_id ? `<span class="slug-badge" title="Onboarded client">${escapeHtml(l.client_id)}</span>` : ''}
+                </div>
               </td>
               <td>
                 <div class="cell-primary">${escapeHtml(name)}</div>
                 <div class="cell-secondary tabular">${escapeHtml(phone || 'Phone not shared')}</div>
                 ${String(l.source || 'voice') === 'website_widget'
                   ? `<div style="margin-top:5px;"><span class="pill pill-info" title="Captured via the embedded Website AI Voice Widget">Web Widget</span></div>`
-                  : ''}
+                  : String(l.source || '') === 'website_widget_chat'
+                    ? `<div style="margin-top:5px;"><span class="pill pill-primary" title="Captured via Website AI Widget Text Chat">Web Chat</span></div>`
+                    : ''}
               </td>
               <td>
                 <div class="cell-primary" style="font-weight:500;">${escapeHtml(req)}</div>
@@ -2994,6 +4257,7 @@
 
       const debouncedLoadLeads = debounce(loadLeads, 240);
       $('leadSearch').addEventListener('input', debouncedLoadLeads);
+      $('leadClientFilter').addEventListener('change', loadLeads);
       $('leadNicheFilter').addEventListener('change', loadLeads);
       $('leadWebhookFilter').addEventListener('change', loadLeads);
 
@@ -4022,6 +5286,8 @@
       // Global Escape handler
       document.addEventListener('keydown', e => {
         if (e.key === 'Escape') {
+          closeDeleteClientModal();
+          closeClientModal();
           closeCallDrawer();
           closeSpeedPopover();
         }
@@ -4029,7 +5295,7 @@
 
       // ---------- Init ----------
       async function init() {
-        await Promise.all([loadHealth(), loadNiches()]);
+        await Promise.all([loadHealth(), loadNiches(), loadClients({ silent: true })]);
         const initialHash = (location.hash || '').replace(/^#/, '');
         const startView = VIEW_META[initialHash] ? initialHash : 'overview';
         switchView(startView);

@@ -480,7 +480,7 @@ def build_embed_snippet(server_origin: str, *, niche: str = "skin_hair", accent:
 
 def build_client_embed_snippet(server_origin: str, slug: str) -> str:
     """The 1-line universal embed snippet for a registered client."""
-    return f'<script src="{server_origin}/widget.js?client={slug}"></script>'
+    return f'<script src="{server_origin}/widget.js?client={slug}" async></script>'
 
 
 # ---------------------------------------------------------------------------

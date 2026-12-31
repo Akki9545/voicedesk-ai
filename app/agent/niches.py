@@ -267,6 +267,232 @@ NICHES: dict[str, dict[str, Any]] = {
             "notes": "Salaried vs self-employed, monthly income range, city, and loan amount or card preference.",
         },
     },
+    "salon_spa": {
+        "id": "salon_spa",
+        "label": "Salon / Spa",
+        "default_business_name": "Glow Studio Salon & Spa",
+        "city": "Pune",
+        "timings": "Tue–Sun, 10:00 AM – 8:30 PM (Monday closed)",
+        "greeting": (
+            "नमस्ते, {business_name} से बोल रही हूँ। बताइए, हेयर, ब्यूटी, या स्पा "
+            "सर्विस के लिए, मैं आपकी कैसे मदद कर सकती हूँ?"
+        ),
+        "greetings": {
+            "hi-IN": (
+                "नमस्ते, {business_name} से बोल रही हूँ। बताइए, हेयर, ब्यूटी, या "
+                "स्पा सर्विस के लिए, मैं आपकी कैसे मदद कर सकती हूँ?"
+            ),
+            "mr-IN": (
+                "नमस्कार, मी {business_name} मधून बोलते आहे. सांगा, हेअर, ब्युटी, "
+                "किंवा स्पा सेवेसाठी, मी तुमची कशी मदत करू शकते?"
+            ),
+            "en-IN": (
+                "Hello, you've reached {business_name}. How may I help you book a "
+                "hair, beauty, or spa appointment today?"
+            ),
+        },
+        "services_and_pricing": [
+            "Haircut & Styling: ₹400 – ₹1,800",
+            "Hair Color / Keratin / Smoothening: ₹2,500 – ₹8,500",
+            "Facial & Cleanup Packages: ₹900 – ₹4,500",
+            "Full Body Spa / Massage (60 min): ₹1,800 – ₹4,000",
+            "Bridal / Party Makeup: ₹3,500 – ₹25,000 (trial available on booking)",
+        ],
+        "qualification_questions": [
+            "Aapko kis service ke liye appointment chahiye — haircut, hair color, facial, spa, ya makeup?",
+            "Kya kisi specific stylist ya branch ki preference hai?",
+            "Appointment ke liye aapko kaun sa din aur time suit karega?",
+        ],
+        "lead_fields": {
+            "niche": "salon_spa",
+            "business_name": "Active salon or spa name.",
+            "name": "Caller's full name.",
+            "phone": "Caller's phone number (empty string if not shared).",
+            "requirement": "Salon or spa service requested (e.g., Haircut, Keratin, Facial, Spa, Bridal Makeup).",
+            "preferred_slot": "Preferred appointment day and time.",
+            "notes": "Stylist/branch preference, event date (if makeup), or hair/skin notes.",
+        },
+    },
+    "coaching": {
+        "id": "coaching",
+        "label": "Coaching / Institute",
+        "default_business_name": "BrightPath Academy",
+        "city": "Indore",
+        "timings": "Mon–Sat, 8:30 AM – 7:30 PM (Sunday counselling by appointment)",
+        "greeting": (
+            "नमस्ते, {business_name} से बोल रही हूँ। बताइए, किस कोर्स या बैच की "
+            "जानकारी के लिए मैं आपकी मदद कर सकती हूँ?"
+        ),
+        "greetings": {
+            "hi-IN": (
+                "नमस्ते, {business_name} से बोल रही हूँ। बताइए, किस कोर्स या बैच "
+                "की जानकारी के लिए मैं आपकी मदद कर सकती हूँ?"
+            ),
+            "mr-IN": (
+                "नमस्कार, मी {business_name} मधून बोलते आहे. सांगा, कोणत्या कोर्स "
+                "किंवा बॅचच्या माहितीसाठी मी तुमची मदत करू शकते?"
+            ),
+            "en-IN": (
+                "Hello, you've reached {business_name}. Which course or batch "
+                "would you like details about today?"
+            ),
+        },
+        "services_and_pricing": [
+            "Foundation / Academic Coaching (Annual): ₹25,000 – ₹65,000",
+            "Competitive Exam Prep (JEE / NEET / UPSC / Banking): ₹40,000 – ₹1,40,000",
+            "Skill & Certification Batches (3–6 months): ₹12,000 – ₹45,000",
+            "Demo Class & Academic Counselling: Free (online & offline batches available)",
+        ],
+        "qualification_questions": [
+            "Aap kis course, class, ya exam preparation batch ke baare mein pooch rahe hain?",
+            "Aap online batch prefer karenge ya offline classroom coaching?",
+            "Free demo class ya counsellor callback ke liye kaun sa din aur time theek rahega?",
+        ],
+        "lead_fields": {
+            "niche": "coaching",
+            "business_name": "Active institute or coaching name.",
+            "name": "Caller's or student's full name.",
+            "phone": "Caller's phone number (empty string if not shared).",
+            "requirement": "Course, class, or exam batch requested.",
+            "preferred_slot": "Preferred demo class or counselling slot.",
+            "notes": "Online vs offline preference, target exam/year, and current class or background.",
+        },
+    },
+    "hospital": {
+        "id": "hospital",
+        "label": "Hospital",
+        "default_business_name": "CarePlus Multispeciality Hospital",
+        "city": "Nagpur",
+        "timings": "OPD Mon–Sat, 9:00 AM – 8:00 PM (Emergency 24×7)",
+        "greeting": (
+            "नमस्ते, {business_name} से बोल रही हूँ। बताइए, डॉक्टर अपॉइंटमेंट या "
+            "किस विभाग के लिए मैं आपकी मदद कर सकती हूँ?"
+        ),
+        "greetings": {
+            "hi-IN": (
+                "नमस्ते, {business_name} से बोल रही हूँ। बताइए, डॉक्टर अपॉइंटमेंट "
+                "या किस विभाग के लिए मैं आपकी मदद कर सकती हूँ?"
+            ),
+            "mr-IN": (
+                "नमस्कार, मी {business_name} मधून बोलते आहे. सांगा, डॉक्टर "
+                "अपॉइंटमेंट किंवा कोणत्या विभागासाठी मी तुमची मदत करू शकते?"
+            ),
+            "en-IN": (
+                "Hello, you've reached {business_name}. How may I help you with a "
+                "doctor appointment or department inquiry today?"
+            ),
+        },
+        "services_and_pricing": [
+            "General Physician / Specialist OPD Consultation: ₹400 – ₹1,000",
+            "Preventive Health Checkup Packages: ₹1,500 – ₹6,500",
+            "Diagnostic Lab Tests & Imaging (X-Ray / Ultrasound / CT): On-desk rate list",
+            "24×7 Emergency & Cashless TPA Desk: Available (please confirm insurer details)",
+        ],
+        "qualification_questions": [
+            "Aapko kis department ya specialist doctor se appointment chahiye?",
+            "Kya yeh routine OPD visit hai ya urgent medical concern?",
+            "Appointment ke liye aapko kaun sa din aur time slot suit karega?",
+        ],
+        "lead_fields": {
+            "niche": "hospital",
+            "business_name": "Active hospital name.",
+            "name": "Patient's or caller's full name.",
+            "phone": "Caller's phone number (empty string if not shared).",
+            "requirement": "Department, specialist, health checkup, or diagnostic test needed.",
+            "preferred_slot": "Preferred OPD appointment day and time.",
+            "notes": "Urgency/symptoms note (non-diagnostic), doctor preference, or TPA/insurance query.",
+        },
+    },
+    "software_agency": {
+        "id": "software_agency",
+        "label": "Software Agency",
+        "default_business_name": "Software Pro Digital",
+        "city": "Bengaluru",
+        "timings": "Mon–Sat, 10:00 AM – 7:00 PM IST",
+        "greeting": (
+            "नमस्ते, {business_name} से बोल रही हूँ। बताइए, वेबसाइट, मोबाइल ऐप, "
+            "या एआई ऑटोमेशन के लिए मैं आपकी कैसे मदद कर सकती हूँ?"
+        ),
+        "greetings": {
+            "hi-IN": (
+                "नमस्ते, {business_name} से बोल रही हूँ। बताइए, वेबसाइट, मोबाइल "
+                "ऐप, या एआई ऑटोमेशन के लिए मैं आपकी कैसे मदद कर सकती हूँ?"
+            ),
+            "mr-IN": (
+                "नमस्कार, मी {business_name} मधून बोलते आहे. सांगा, वेबसाइट, "
+                "मोबाइल अ‍ॅप, किंवा एआय ऑटोमेशनसाठी मी तुमची कशी मदत करू शकते?"
+            ),
+            "en-IN": (
+                "Hello, you've reached {business_name}. How can I help you with a "
+                "website, mobile app, custom software, or AI automation project?"
+            ),
+        },
+        "services_and_pricing": [
+            "Business Website / Landing Page: ₹15,000 – ₹60,000",
+            "Custom Web App / CRM / SaaS MVP: ₹75,000 – ₹4,50,000",
+            "Mobile App Development (Android / iOS): ₹1,20,000 – ₹5,00,000",
+            "AI Voice & WhatsApp Automation Setup: Custom quote after discovery call",
+            "Discovery Call & Technical Scoping: Free",
+        ],
+        "qualification_questions": [
+            "Aap website, mobile app, custom CRM, ya AI automation mein se kya build karwana chahte hain?",
+            "Aapka rough budget range aur expected timeline kya hai?",
+            "Free discovery call ke liye aapko kaun sa din aur time suit karega?",
+        ],
+        "lead_fields": {
+            "niche": "software_agency",
+            "business_name": "Active agency name.",
+            "name": "Caller's full name.",
+            "phone": "Caller's phone number (empty string if not shared).",
+            "requirement": "Project type (e.g., Website, SaaS MVP, Mobile App, AI Automation, CRM).",
+            "preferred_slot": "Preferred discovery call day and time.",
+            "notes": "Company/industry, approximate budget, timeline, and key feature goals.",
+        },
+    },
+    "general": {
+        "id": "general",
+        "label": "General",
+        "default_business_name": "VoiceDesk Business Desk",
+        "city": "India",
+        "timings": "Mon–Sat, 10:00 AM – 7:00 PM",
+        "greeting": (
+            "नमस्ते, {business_name} से बोल रही हूँ। बताइए, आज मैं आपकी कैसे "
+            "मदद कर सकती हूँ?"
+        ),
+        "greetings": {
+            "hi-IN": (
+                "नमस्ते, {business_name} से बोल रही हूँ। बताइए, आज मैं आपकी "
+                "कैसे मदद कर सकती हूँ?"
+            ),
+            "mr-IN": (
+                "नमस्कार, मी {business_name} मधून बोलते आहे. सांगा, आज मी तुमची "
+                "कशी मदत करू शकते?"
+            ),
+            "en-IN": (
+                "Hello, you've reached {business_name}. How may I assist you "
+                "today?"
+            ),
+        },
+        "services_and_pricing": [
+            "Product & Service Inquiries: Shared based on your requirement",
+            "Appointment / Callback Booking: Free scheduling with our team",
+            "Custom Quotes: Confirmed by our team after understanding your requirement",
+        ],
+        "qualification_questions": [
+            "Aap kis service ya jaankari ke baare mein pooch rahe hain?",
+            "Kya koi specific requirement, location, ya urgency hai?",
+            "Team callback ke liye aapko kaun sa din aur time suit karega?",
+        ],
+        "lead_fields": {
+            "niche": "general",
+            "business_name": "Active business name.",
+            "name": "Caller's full name.",
+            "phone": "Caller's phone number (empty string if not shared).",
+            "requirement": "Summary of what the caller needs.",
+            "preferred_slot": "Preferred callback or appointment day and time.",
+            "notes": "Any additional context, city, budget, or timing constraints.",
+        },
+    },
 }
 
 

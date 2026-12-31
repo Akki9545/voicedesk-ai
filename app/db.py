@@ -766,6 +766,7 @@ def list_leads(
     niche: str | None = None,
     webhook_status: str | None = None,
     source: str | None = None,
+    client_id: str | None = None,
     search: str | None = None,
     limit: int = 100,
     db_path: Path | None = None,
@@ -783,6 +784,9 @@ def list_leads(
     if source and source.strip():
         clauses.append("source = ?")
         params.append(source.strip().lower())
+    if client_id and client_id.strip():
+        clauses.append("client_id = ?")
+        params.append(client_id.strip().lower())
     if search and search.strip():
         like = f"%{search.strip()}%"
         clauses.append(

@@ -2026,6 +2026,7 @@ async def api_list_leads(
     niche: str | None = Query(default=None),
     webhook_status: str | None = Query(default=None),
     source: str | None = Query(default=None),
+    client_id: str | None = Query(default=None),
     search: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
 ) -> list[dict[str, Any]]:
@@ -2035,6 +2036,7 @@ async def api_list_leads(
         niche=niche,
         webhook_status=webhook_status,
         source=source,
+        client_id=client_id,
         search=search,
         limit=limit,
     )

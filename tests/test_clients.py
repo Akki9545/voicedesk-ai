@@ -301,7 +301,9 @@ class TestClientsAPI(ClientsTestBase):
         self.assertEqual(body["brand_color"], "#aabbcc")
         self.assertEqual(body["is_active"], 1)
         self.assertEqual(body["lead_count"], 0)
-        self.assertIn("/widget.js?client=smile-32-dental", body["embed_code"])
+        # Verify legacy clinic flow still unbroken (checked below)
+        self.assertIn("https://voicedesk.example.com/widget.js?client=smile-32-dental", body["embed_code"])
+        self.assertIn("async></script>", body["embed_code"])
         self.assertEqual(body["demo_url"], "https://voicedesk.example.com/demo/smile-32-dental")
 
         # Duplicate business_name auto-generates unique slug.
@@ -363,6 +365,142 @@ class TestClientsAPI(ClientsTestBase):
 
         r_ssrf2 = self._create_client(webhook_url="http://127.0.0.1:8000/internal")
         self.assertEqual(r_ssrf2.status_code, 400, r_ssrf2.text)
+
+    def test_all_onboarding_niche_templates_accepted(self):
+        templates = (
+            "dental",
+            "real_estate",
+            "salon_spa",
+            "coaching",
+            "hospital",
+            "software_agency",
+            "general",
+        )
+        for niche in templates:
+            with self.subTest(niche=niche):
+                r = self._create_client(
+                    business_name=f"Demo {niche.replace('_', ' ').title()}",
+                    niche=niche,
+                    allowed_origins=f"https://{niche.replace('_', '-')}.example.com",
+                )
+                self.assertEqual(r.status_code, 201, f"{niche}: {r.status_code} {r.text}")
+                self.assertEqual(r.json()["niche"], niche)
+
+    def test_leads_filter_by_client_id(self):
+        self._auth_client()
+        self._create_client(slug="alpha-clinic", business_name="Alpha Clinic", allowed_origins="https://alpha.example")
+        self._create_client(slug="beta-studio", business_name="Beta Studio", allowed_origins="https://beta.example")
+
+        db.save_lead(
+            call_id=None,
+            niche="dental",
+            business_name="Alpha Clinic",
+            language="hi-IN",
+            name="Alpha Lead",
+            client_id="alpha-clinic",
+        )
+        db.save_lead(
+            call_id=None,
+            niche="salon_spa",
+            business_name="Beta Studio",
+            language="en-IN",
+            name="Beta Lead",
+            client_id="beta-studio",
+        )
+        db.save_lead(
+            call_id=None,
+            niche="dental",
+            business_name="Legacy Clinic",
+            language="hi-IN",
+            name="Legacy Lead",
+            client_id=None,
+        )
+
+        all_leads = self.client.get("/api/leads").json()
+        self.assertEqual(len(all_leads), 3)
+
+        alpha_leads = self.client.get("/api/leads", params={"client_id": "alpha-clinic"}).json()
+        self.assertEqual([l["name"] for l in alpha_leads], ["Alpha Lead"])
+
+        beta_leads = self.client.get("/api/leads", params={"client_id": "BETA-STUDIO"}).json()
+        self.assertEqual([l["name"] for l in beta_leads], ["Beta Lead"])
+
+        none_leads = self.client.get("/api/leads", params={"client_id": "nonexistent"}).json()
+        self.assertEqual(none_leads, [])
+
+    def test_dashboard_clients_ui_requires_auth_and_has_valid_js(self):
+        # Unauthenticated dashboard root must still redirect to /login.
+        self.client.cookies.clear()
+        unauth = self.client.get("/", follow_redirects=False)
+        self.assertEqual(unauth.status_code, 302)
+        self.assertEqual(unauth.headers.get("location"), "/login")
+
+        self._auth_client()
+        resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.text
+
+        for marker in (
+            'data-view="clients"',
+            'id="view-clients"',
+            'id="addClientBtn"',
+            'id="clientsGrid"',
+            'id="clientModal"',
+            'id="clientForm"',
+            'id="clientReadyPanel"',
+            "Client Ready!",
+            'id="copyReadyEmbedBtn"',
+            'id="copyReadyDemoBtn"',
+            'id="deleteClientModal"',
+            'id="leadClientFilter"',
+            'value="dental"',
+            'value="real_estate"',
+            'value="salon_spa"',
+            'value="coaching"',
+            'value="hospital"',
+            'value="software_agency"',
+            'value="general"',
+            'id="clientSystemPrompt"',
+            "Leave blank to use default niche prompt, or paste clinic timings/pricing/rules",
+            'id="clientWebhookUrl"',
+        ):
+            self.assertIn(marker, html, f"missing expected dashboard UI marker: {marker}")
+
+        # Verify every <script> block in dashboard HTML has valid JS syntax.
+        scripts = re.findall(r"<script\b[^>]*>([\s\S]*?)</script>", html)
+        self.assertEqual(len(scripts), 1, f"expected 1 inline script block, found {len(scripts)}")
+        self._assert_valid_js(scripts[0].encode("utf-8"))
+
+        # Validate HTML markup (outside <script>...</script>) has no inline handler attrs,
+        # no duplicate IDs, and perfectly balanced tags including </body></html>.
+        markup = html.split("<script>", 1)[0] + html.split("</script>", 1)[1]
+        self.assertIsNone(re.search(r"\bon(click|change|input|submit)\s*=", markup, re.IGNORECASE))
+        ids = re.findall(r'\bid="([^"]+)"', markup)
+        dupes = sorted({i for i in ids if ids.count(i) > 1})
+        self.assertEqual(dupes, [], f"duplicate HTML ids found: {dupes}")
+
+        from html.parser import HTMLParser
+
+        void_tags = {"meta", "link", "input", "br", "hr", "img", "path", "circle", "line", "rect", "polyline", "polygon", "source"}
+        stack: list[str] = []
+        tag_errors: list[str] = []
+
+        class _TagChecker(HTMLParser):
+            def handle_starttag(self, tag: str, attrs) -> None:
+                if tag not in void_tags:
+                    stack.append(tag)
+
+            def handle_endtag(self, tag: str) -> None:
+                if tag in void_tags:
+                    return
+                if not stack or stack[-1] != tag:
+                    tag_errors.append(f"unexpected </{tag}> (stack tail: {stack[-3:]})")
+                else:
+                    stack.pop()
+
+        _TagChecker().feed(markup)
+        self.assertEqual(tag_errors, [], f"HTML tag errors: {tag_errors}")
+        self.assertEqual(stack, [], f"Unclosed HTML tags: {stack}")
 
 
 # ---------------------------------------------------------------------------
