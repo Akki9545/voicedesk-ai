@@ -1143,6 +1143,7 @@ class WidgetChatRequest(BaseModel):
 
     message: str = Field(min_length=1, max_length=2000)
     turnstile_token: str | None = Field(default=None, max_length=4096)
+    chat_session_token: str | None = Field(default=None, max_length=1024)
     chat_token: str | None = Field(default=None, max_length=1024)
     niche: str | None = Field(default=None, max_length=64)
     language: str | None = Field(default=None, max_length=16)
@@ -1292,7 +1293,7 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
         return _widget_error(400, "Message cannot be empty.")
 
     client_ip = _client_ip(request)
-    raw_chat_token = (req.chat_token or "").strip()
+    raw_chat_token = (req.chat_session_token or req.chat_token or "").strip()
     session: dict[str, Any] | None = None
     if raw_chat_token:
         session, sess_err = security.widget_get_chat_session(
@@ -1333,7 +1334,7 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
             req.turnstile_token or "", client_ip=client_ip, secret=s.turnstile_secret_key
         )
         if not good:
-            return _widget_error(400, detail)
+            return _widget_error(403, detail)
 
     ok, retry_after = security.widget_record_chat_message(client_ip)
     if not ok:
@@ -1453,6 +1454,7 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
         content={
             "ok": True,
             "reply": reply_text,
+            "chat_session_token": chat_token,
             "chat_token": chat_token,
             "call_id": call_id,
             "niche": resolved_niche,

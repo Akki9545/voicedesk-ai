@@ -23,7 +23,7 @@
     }
     *, *::before, *::after { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; font-family: var(--font); color: var(--text); background: var(--bg); -webkit-font-smoothing: antialiased; }
-    body { display: flex; flex-direction: column; }
+    body { display: flex; flex-direction: column; position: relative; }
 
     .wf-header {
       padding: 10px 16px;
@@ -100,16 +100,35 @@
     }
     @keyframes tsSpin { to { transform: rotate(360deg); } }
 
-    /* Turnstile container (stays collapsed for invisible mode and auto-hides after verification) */
+    /* Root-level Turnstile container: NEVER apply display: none (Cloudflare
+       Invisible mode fails to initialize inside display: none) and keep it
+       outside Voice/Chat tab panels so tab switching never hides/unmounts it. */
     #turnstileWrap {
-      display: flex; justify-content: center; align-items: center;
-      min-height: 0; max-height: 90px; opacity: 1; overflow: hidden; flex-shrink: 0;
-      transition: max-height .22s ease, opacity .18s ease, margin .18s ease;
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+      overflow: hidden;
+      z-index: 0;
     }
-    #turnstileWrap.collapsed {
-      max-height: 0; opacity: 0; pointer-events: none; margin: 0; padding: 0;
+    #turnstileWrap.interactive {
+      position: fixed;
+      inset: 0;
+      width: auto;
+      height: auto;
+      opacity: 1;
+      pointer-events: auto;
+      overflow: visible;
+      z-index: 50;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      padding: 16px;
+      background: rgba(255, 255, 255, .92);
     }
-    #turnstileWrap.hidden { display: none; }
 
     /* Animated AI Voice Orb stage */
     .stage {
@@ -408,8 +427,6 @@
       <span id="turnstilePillText">Securing AI line...</span>
     </div>
 
-    <div id="turnstileWrap" class="hidden collapsed"></div>
-
     <div class="mode-panel" id="voicePanel" role="tabpanel" aria-labelledby="tabVoice">
       <div class="stage" id="stage" data-state="idle">
         <div class="orb-shell" id="orbShell">
@@ -471,6 +488,8 @@
     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
     <span id="footerText">Powered by VoiceDesk AI &middot; secure __WIDGET_MAX_SECONDS__-second AI line</span>
   </footer>
+
+  <div id="turnstileWrap" aria-hidden="true"></div>
 
   <script>
   (() => {
@@ -586,6 +605,10 @@
     }
 
     // ---------- Turnstile (Invisible / interaction-only + loading pill) ----------
+    const TURNSTILE_SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    const TURNSTILE_READY_TIMEOUT_MS = 10000;
+    const TURNSTILE_POLL_MS = 100;
+
     let turnstileToken = null;
     let turnstileWidget = null;
     let turnstileInitializing = false;
@@ -594,8 +617,19 @@
     let turnstileConsumed = false;
     let turnstileLoadFailed = false;
     let turnstileScriptLoading = false;
-    let turnstileHideTimer = null;
+    let turnstileReadyTimer = null;
     let turnstileWaiters = new Set();
+
+    function clearTurnstileReadyTimer() {
+      if (turnstileReadyTimer !== null) {
+        clearTimeout(turnstileReadyTimer);
+        turnstileReadyTimer = null;
+      }
+    }
+
+    function isTurnstileApiReady() {
+      return Boolean(window.turnstile && typeof window.turnstile.render === 'function');
+    }
 
     function showTurnstilePill(text) {
       if (!el.tsPill) return;
@@ -609,29 +643,18 @@
     }
 
     function expandTurnstileWrap() {
-      clearTimeout(turnstileHideTimer);
-      turnstileHideTimer = null;
-      el.tsWrap.classList.remove('hidden', 'collapsed');
+      el.tsWrap.classList.add('interactive');
+      el.tsWrap.setAttribute('aria-hidden', 'false');
     }
 
-    function collapseTurnstileWrap(hideAfterMs) {
-      clearTimeout(turnstileHideTimer);
-      turnstileHideTimer = null;
-      el.tsWrap.classList.add('collapsed');
-      if (hideAfterMs === 0) {
-        el.tsWrap.classList.add('hidden');
-      } else if (hideAfterMs > 0) {
-        turnstileHideTimer = setTimeout(() => {
-          if (turnstileToken) el.tsWrap.classList.add('hidden');
-        }, hideAfterMs);
-      }
+    function collapseTurnstileWrap() {
+      // Keep the container mounted with a 1x1 off-flow layout box — never display: none.
+      el.tsWrap.classList.remove('interactive');
+      el.tsWrap.setAttribute('aria-hidden', 'true');
     }
 
     function prepareTurnstileContainer() {
-      clearTimeout(turnstileHideTimer);
-      turnstileHideTimer = null;
-      el.tsWrap.classList.remove('hidden');
-      el.tsWrap.classList.add('collapsed');
+      collapseTurnstileWrap();
     }
 
     function resolveTurnstileWaiters(token) {
@@ -652,14 +675,15 @@
       if (turnstileLoadFailed) return;
       prepareTurnstileContainer();
       showTurnstilePill('Securing AI line...');
-      if (window.turnstile && turnstileWidget !== null) {
+      if (isTurnstileApiReady() && turnstileWidget !== null) {
         turnstileInitializing = true;
         try {
           window.turnstile.reset(turnstileWidget);
-        } catch (_) {
+        } catch (err) {
+          console.warn('[VoiceDesk] Turnstile reset failed:', err);
           turnstileInitializing = false;
-          turnstileError = true;
-          hideTurnstilePill();
+          turnstileWidget = null;
+          renderTurnstile();
         }
       } else {
         renderTurnstile();
@@ -682,14 +706,41 @@
         el.tsWrap.appendChild(d);
       }
 
-      const mountWidget = () => {
+      let settled = false;
+      const deadline = Date.now() + TURNSTILE_READY_TIMEOUT_MS;
+
+      const failScriptLoad = (reason, err) => {
+        if (settled) return;
+        settled = true;
+        clearTurnstileReadyTimer();
         turnstileScriptLoading = false;
-        if (!window.turnstile || turnstileWidget !== null) return;
+        turnstileInitializing = false;
+        turnstileLoadFailed = true;
+        console.warn('[VoiceDesk] Turnstile unavailable:', reason, err || '');
+        hideTurnstilePill();
+        collapseTurnstileWrap();
+        resolveTurnstileWaiters(null);
+      };
+
+      const mountWidget = () => {
+        if (settled) return;
+        if (!isTurnstileApiReady()) {
+          if (Date.now() >= deadline) {
+            failScriptLoad('window.turnstile not ready within 10s');
+            return;
+          }
+          clearTurnstileReadyTimer();
+          turnstileReadyTimer = setTimeout(mountWidget, TURNSTILE_POLL_MS);
+          return;
+        }
+        settled = true;
+        clearTurnstileReadyTimer();
+        turnstileScriptLoading = false;
+        if (turnstileWidget !== null) return;
         try {
           turnstileWidget = window.turnstile.render(d, {
             sitekey: config.turnstile_site_key,
             theme: 'light',
-            size: 'normal',
             appearance: 'interaction-only',
             execution: 'render',
             callback: (token) => {
@@ -699,7 +750,7 @@
               turnstileExpired = false;
               turnstileConsumed = false;
               hideTurnstilePill();
-              collapseTurnstileWrap(220);
+              collapseTurnstileWrap();
               resolveTurnstileWaiters(token);
             },
             'before-interactive-callback': () => {
@@ -707,64 +758,71 @@
               showTurnstilePill('Complete quick verification...');
             },
             'after-interactive-callback': () => {
-              collapseTurnstileWrap(0);
+              collapseTurnstileWrap();
               if (!turnstileToken) showTurnstilePill('Securing AI line...');
             },
             'expired-callback': () => {
               turnstileToken = null;
               turnstileExpired = true;
               turnstileInitializing = false;
-              if (isStarting) {
+              if (isStarting || (chatBusy && !chatSessionToken)) {
                 resetTurnstile();
               } else {
                 hideTurnstilePill();
-                collapseTurnstileWrap(0);
+                collapseTurnstileWrap();
               }
             },
             'timeout-callback': () => {
+              console.warn('[VoiceDesk] Turnstile challenge timed out');
               turnstileToken = null;
               turnstileError = true;
               turnstileInitializing = false;
               hideTurnstilePill();
-              collapseTurnstileWrap(0);
+              collapseTurnstileWrap();
               resolveTurnstileWaiters(null);
             },
-            'error-callback': () => {
+            'error-callback': (errorCode) => {
+              console.warn('[VoiceDesk] Turnstile error-callback:', errorCode);
               turnstileToken = null;
               turnstileError = true;
               turnstileInitializing = false;
               hideTurnstilePill();
-              collapseTurnstileWrap(0);
+              collapseTurnstileWrap();
               resolveTurnstileWaiters(null);
             },
           });
-        } catch (_) {
+        } catch (err) {
+          console.warn('[VoiceDesk] Turnstile render threw:', err);
           turnstileInitializing = false;
           turnstileLoadFailed = true;
           hideTurnstilePill();
-          collapseTurnstileWrap(0);
+          collapseTurnstileWrap();
           resolveTurnstileWaiters(null);
         }
       };
 
-      if (window.turnstile) {
+      if (isTurnstileApiReady()) {
         mountWidget();
         return;
       }
 
-      const s = document.createElement('script');
-      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-      s.async = true;
-      s.onload = mountWidget;
-      s.onerror = () => {
-        turnstileScriptLoading = false;
-        turnstileInitializing = false;
-        turnstileLoadFailed = true;
-        hideTurnstilePill();
-        collapseTurnstileWrap(0);
-        resolveTurnstileWaiters(null);
-      };
-      document.head.appendChild(s);
+      let s = document.querySelector('script[data-vd-turnstile="1"]');
+      if (!s) {
+        s = document.createElement('script');
+        s.src = TURNSTILE_SCRIPT_SRC;
+        s.async = true;
+        s.defer = true;
+        s.setAttribute('data-vd-turnstile', '1');
+        s.addEventListener('load', mountWidget);
+        s.addEventListener('error', (ev) => failScriptLoad('script onerror', ev));
+        document.head.appendChild(s);
+      } else {
+        s.addEventListener('load', mountWidget);
+        s.addEventListener('error', (ev) => failScriptLoad('script onerror', ev));
+      }
+
+      clearTurnstileReadyTimer();
+      turnstileReadyTimer = setTimeout(mountWidget, TURNSTILE_POLL_MS);
     }
 
     function waitForTurnstile(timeoutMs, myGen, isCancelledFn) {
@@ -1179,8 +1237,13 @@
         if (!tok) {
           hideTurnstilePill();
           cleanupCallResources('turnstile_failed');
-          resetToIdle('Verification needed', 'Please tap Start Call to retry the security check.');
-          showBanner('err', 'Security verification did not complete. Please try again.');
+          if (turnstileLoadFailed) {
+            resetToIdle('Security check unavailable', 'Please refresh and try again.');
+            showBanner('err', 'Security verification could not load. Please check your connection or blocker settings.');
+          } else {
+            resetToIdle('Verification needed', 'Please tap Start Call to retry the security check.');
+            showBanner('err', 'Security verification did not complete. Please try again.');
+          }
           return;
         }
       }
@@ -1447,7 +1510,7 @@
     }
 
     let activeMode = 'voice';
-    let chatToken = null;
+    let chatSessionToken = null;
     let chatBusy = false;
     let chatGeneration = 0;
 
@@ -1498,6 +1561,9 @@
     function removeChatTyping() {
       const row = $('chatTypingRow');
       if (row && row.parentNode) row.parentNode.removeChild(row);
+      if (el.chatEmpty && el.chatMessages && !el.chatMessages.querySelector('.cap-row')) {
+        el.chatEmpty.classList.remove('hidden');
+      }
     }
 
     function switchMode(nextMode) {
@@ -1558,14 +1624,12 @@
 
       const myChatGen = ++chatGeneration;
       hideBanner();
-      appendChatBubble('user', message);
-      el.chatInput.value = '';
       chatBusy = true;
       syncChatControls();
       showChatTyping();
 
       try {
-        if (config.turnstile_required && !chatToken) {
+        if (config.turnstile_required && !chatSessionToken) {
           if (turnstileLoadFailed) {
             removeChatTyping();
             showBanner('err', 'Security verification could not load. Please check your connection or blocker settings.');
@@ -1583,7 +1647,11 @@
             if (!tok) {
               hideTurnstilePill();
               removeChatTyping();
-              showBanner('err', 'Security verification did not complete. Please try again.');
+              if (turnstileLoadFailed) {
+                showBanner('err', 'Security verification could not load. Please check your connection or blocker settings.');
+              } else {
+                showBanner('err', 'Security verification did not complete. Please try again.');
+              }
               return;
             }
           }
@@ -1595,8 +1663,8 @@
         };
         if (NICHE) payload.niche = NICHE;
         if (PARENT_ORIGIN) payload.parent_origin = PARENT_ORIGIN;
-        if (chatToken) {
-          payload.chat_token = chatToken;
+        if (chatSessionToken) {
+          payload.chat_session_token = chatSessionToken;
         } else if (turnstileToken) {
           payload.turnstile_token = turnstileToken;
           turnstileToken = null;
@@ -1614,7 +1682,7 @@
         removeChatTyping();
 
         if (r.status === 403 && body.code === 'session_expired') {
-          chatToken = null;
+          chatSessionToken = null;
           if (config.turnstile_required) resetTurnstile();
           showBanner('err', extractErrorMessage(body, r.status, 'Chat session expired. Please send your message again.'));
           return;
@@ -1624,12 +1692,16 @@
           return;
         }
         if (!r.ok || !body.ok) {
-          if (r.status === 400 && config.turnstile_required && !chatToken) resetTurnstile();
+          if ((r.status === 400 || r.status === 403) && config.turnstile_required && !chatSessionToken) resetTurnstile();
           showBanner('err', extractErrorMessage(body, r.status, 'Could not send message. Please try again.'));
           return;
         }
 
-        if (body.chat_token) chatToken = body.chat_token;
+        if (body.chat_session_token || body.chat_token) {
+          chatSessionToken = body.chat_session_token || body.chat_token;
+        }
+        appendChatBubble('user', message);
+        el.chatInput.value = '';
         if (body.reply) appendChatBubble('assistant', body.reply);
         if (body.lead_saved && Array.isArray(body.saved_leads) && body.saved_leads.length > 0) {
           const lead = body.saved_leads[0] || {};
@@ -1660,6 +1732,9 @@
       }
       sendEndSignal();
       cleanupCallResources('popup_closed');
+      if (config.turnstile_required && turnstileConsumed) {
+        resetTurnstile();
+      }
       resetToIdle('Tap Start to talk to our AI', idleHintText());
       if (silent) hideBanner();
     }

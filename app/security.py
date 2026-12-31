@@ -459,7 +459,8 @@ def _prune_widget_chat_sessions(now: float) -> None:
     expired = [
         tok
         for tok, entry in _widget_chat_sessions.items()
-        if (now - entry["updated_ts"]) > WIDGET_CHAT_SESSION_TTL_SEC
+        if (now - entry["created_ts"]) > WIDGET_CHAT_SESSION_TTL_SEC
+        or (now - entry["updated_ts"]) > WIDGET_CHAT_SESSION_TTL_SEC
     ]
     for tok in expired:
         _widget_chat_sessions.pop(tok, None)
@@ -541,12 +542,24 @@ def widget_get_chat_session(
     fields = payload.split("|")
     if len(fields) != 5 or fields[0] != "chat":
         return None, "malformed chat token"
-    _, _nonce, tok_ip, tok_origin, _ts_s = fields
+    _, _nonce, tok_ip, tok_origin, ts_s = fields
+    try:
+        issued_ts = float(ts_s)
+    except ValueError:
+        return None, "invalid chat token timestamp"
+    now = time.time()
+    if (now - issued_ts) > WIDGET_CHAT_SESSION_TTL_SEC:
+        with _widget_token_lock:
+            _widget_chat_sessions.pop(token, None)
+        return None, "chat session expired"
     if client_ip and client_ip != "unknown" and tok_ip and tok_ip != "unknown" and client_ip != tok_ip:
         return None, "chat token IP mismatch"
-    if tok_origin and origin and tok_origin.strip().rstrip("/").lower() != origin.strip().rstrip("/").lower():
+    if (
+        not tok_origin
+        or not origin
+        or tok_origin.strip().rstrip("/").lower() != origin.strip().rstrip("/").lower()
+    ):
         return None, "chat token origin mismatch"
-    now = time.time()
     with _widget_token_lock:
         _prune_widget_chat_sessions(now)
         entry = _widget_chat_sessions.get(token)

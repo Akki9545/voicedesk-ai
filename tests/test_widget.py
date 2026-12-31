@@ -904,7 +904,8 @@ class TestWidgetChat(WidgetBase):
             self.assertEqual(body.get("niche"), "dental")
             self.assertEqual(body.get("language"), "hi-IN")
             self.assertIn("रूट कैनाल", body.get("reply", ""))
-            self.assertTrue(body.get("chat_token"))
+            self.assertTrue(body.get("chat_session_token"))
+            self.assertEqual(body.get("chat_token"), body.get("chat_session_token"))
             self.assertTrue(body.get("call_id"))
             self.assertEqual(r.headers.get("access-control-allow-origin"), _ALLOWED_ORIGIN)
         finally:
@@ -1083,16 +1084,16 @@ class TestWidgetChat(WidgetBase):
             }
 
         try:
-            # Missing Turnstile on first message -> 400.
+            # Missing Turnstile token on first message (with Turnstile enabled) -> 403.
             with mock.patch("app.security.verify_turnstile", return_value=(False, "missing turnstile token")):
                 r0 = self.client.post(
                     "/api/widget/chat",
                     json={"message": "Hi", "niche": "dental_clinic", "language": "en-IN"},
                     headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.15"},
                 )
-            self.assertEqual(r0.status_code, 400, r0.text)
+            self.assertEqual(r0.status_code, 403, r0.text)
 
-            # Valid Turnstile on turn 1 creates a signed chat session.
+            # Valid Turnstile on turn 1 returns reply + HMAC-signed chat_session_token.
             with (
                 mock.patch("app.security.verify_turnstile", return_value=(True, "")) as vt,
                 mock.patch("app.main._test_chat_gemini", new=_capture),
@@ -1109,9 +1110,13 @@ class TestWidgetChat(WidgetBase):
                 )
             vt.assert_called_once()
             self.assertEqual(r1.status_code, 200, r1.text)
-            chat_token = r1.json()["chat_token"]
+            r1_body = r1.json()
+            self.assertEqual(r1_body.get("reply"), "Echo: Do you do cleaning?")
+            chat_session_token = r1_body["chat_session_token"]
+            self.assertTrue(chat_session_token)
+            self.assertEqual(r1_body.get("chat_token"), chat_session_token)
 
-            # Turn 2 reuses chat_token without calling Turnstile again, with turn 1 history.
+            # Turn 2 with chat_session_token succeeds without Turnstile, preserving turn 1 history.
             with (
                 mock.patch("app.security.verify_turnstile", side_effect=AssertionError("should not re-verify Turnstile")),
                 mock.patch("app.main._test_chat_gemini", new=_capture),
@@ -1120,11 +1125,12 @@ class TestWidgetChat(WidgetBase):
                     "/api/widget/chat",
                     json={
                         "message": "How much does it cost?",
-                        "chat_token": chat_token,
+                        "chat_session_token": chat_session_token,
                     },
                     headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.15"},
                 )
             self.assertEqual(r2.status_code, 200, r2.text)
+            self.assertEqual(r2.json().get("reply"), "Echo: How much does it cost?")
             self.assertEqual(len(seen_histories), 2)
             self.assertEqual(seen_histories[0], [])
             self.assertEqual(
@@ -1135,21 +1141,53 @@ class TestWidgetChat(WidgetBase):
                 ],
             )
 
-            # Same chat_token from a different IP or tampered token -> 403 session_expired.
+            # Same chat_session_token from a different IP -> 403 session_expired.
             r_ip = self.client.post(
                 "/api/widget/chat",
-                json={"message": "Hijack?", "chat_token": chat_token},
+                json={"message": "Hijack?", "chat_session_token": chat_session_token},
                 headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.99"},
             )
             self.assertEqual(r_ip.status_code, 403, r_ip.text)
             self.assertEqual(r_ip.json().get("code"), "session_expired")
 
+            # Same chat_session_token from a different allowed origin -> 403 session_expired.
+            r_origin = self.client.post(
+                "/api/widget/chat",
+                json={"message": "Wrong origin?", "chat_session_token": chat_session_token},
+                headers={"origin": _ALLOWED_ORIGIN_2, "x-forwarded-for": "40.0.0.15"},
+            )
+            self.assertEqual(r_origin.status_code, 403, r_origin.text)
+            self.assertEqual(r_origin.json().get("code"), "session_expired")
+
+            # Tampered signature on chat_session_token -> 403.
+            flipped_char = "0" if chat_session_token[-1] != "0" else "1"
+            tampered_token = chat_session_token[:-1] + flipped_char
+            r_tampered = self.client.post(
+                "/api/widget/chat",
+                json={"message": "Tampered?", "chat_session_token": tampered_token},
+                headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.15"},
+            )
+            self.assertEqual(r_tampered.status_code, 403, r_tampered.text)
+            self.assertEqual(r_tampered.json().get("code"), "session_expired")
+
+            # Forged chat_session_token -> 403.
             r_bad = self.client.post(
                 "/api/widget/chat",
-                json={"message": "Forged?", "chat_token": "chat|forged.0000"},
+                json={"message": "Forged?", "chat_session_token": "chat|forged.0000"},
                 headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.15"},
             )
             self.assertEqual(r_bad.status_code, 403, r_bad.text)
+
+            # Expired chat_session_token (> 30 minutes old) -> 403 session_expired.
+            future_now = time.time() + security.WIDGET_CHAT_SESSION_TTL_SEC + 5
+            with mock.patch("app.security.time.time", return_value=future_now):
+                r_expired = self.client.post(
+                    "/api/widget/chat",
+                    json={"message": "Expired?", "chat_session_token": chat_session_token},
+                    headers={"origin": _ALLOWED_ORIGIN, "x-forwarded-for": "40.0.0.15"},
+                )
+            self.assertEqual(r_expired.status_code, 403, r_expired.text)
+            self.assertEqual(r_expired.json().get("code"), "session_expired")
         finally:
             self._restore_env(saved)
 
@@ -1182,6 +1220,44 @@ class TestWidgetChat(WidgetBase):
         self.assertIn("/api/widget/chat", html)
         self.assertIn("switched_to_chat", html)
         self.assertIn("cleanupCallResources('switched_to_chat')", html)
+        self.assertIn("chat_session_token", html)
+
+        # Turnstile mount node sits at the root (outside .wf-body and both tab
+        # panels) and never gets display: none in markup, CSS, or JS.
+        ts_div_match = re.search(r'<div\s+id="turnstileWrap"[^>]*>', html)
+        self.assertIsNotNone(ts_div_match, "expected #turnstileWrap element")
+        self.assertNotRegex(ts_div_match.group(0), r'class="[^"]*\bhidden\b')
+        self.assertNotRegex(ts_div_match.group(0), r'(?<!-)\bhidden(?:\s|=|>)')
+        self.assertNotRegex(ts_div_match.group(0), r"display\s*:\s*none")
+        self.assertGreater(
+            html.index('id="turnstileWrap"'),
+            html.index("</footer>"),
+            "#turnstileWrap must be placed at the root outside .wf-body and Voice/Chat tabs",
+        )
+        # No CSS rule targeting #turnstileWrap may use display: none.
+        for rule_match in re.finditer(r"(#turnstileWrap[^{]*)\{([^}]*)\}", html):
+            self.assertNotRegex(
+                rule_match.group(2),
+                r"display\s*:\s*none",
+                f"CSS rule {rule_match.group(1).strip()} must not set display: none on #turnstileWrap",
+            )
+        self.assertNotIn("el.tsWrap.classList.add('hidden')", html)
+        self.assertNotIn("el.tsWrap.style.display", html)
+        # No conflicting size option passed to Turnstile render; error codes logged.
+        render_match = re.search(r"window\.turnstile\.render\([\s\S]*?\}\);", html)
+        self.assertIsNotNone(render_match, "expected window.turnstile.render call")
+        self.assertNotRegex(render_match.group(0), r"\bsize\s*:")
+        self.assertIn("console.warn('[VoiceDesk] Turnstile error-callback:', errorCode)", html)
+        self.assertIn("TURNSTILE_READY_TIMEOUT_MS = 10000", html)
+        # User chat bubble must not be appended before /api/widget/chat succeeds.
+        send_fn_match = re.search(r"async function sendChatMessage[\s\S]*?\n    function endCallOnClose", html)
+        self.assertIsNotNone(send_fn_match)
+        send_fn = send_fn_match.group(0)
+        self.assertGreater(
+            send_fn.index("appendChatBubble('user', message)"),
+            send_fn.index("if (!r.ok || !body.ok)"),
+            "appendChatBubble('user', message) should run only after a successful chat response",
+        )
 
         node = shutil.which("node")
         if node is not None:
