@@ -179,8 +179,19 @@ def build_system_prompt(
 """
 
 
-# Short default opening template kept for convenience.
-GREETING_TEMPLATE = format_greeting(DEFAULT_NICHE_ID, language=DEFAULT_LANGUAGE)
+# Short, polite wrap-up nudges spoken a few seconds before the public widget
+# call hard-caps. Each is one short native-script line that gently steers the
+# receptionist to confirm the caller's details and close the conversation.
+_WRAP_UP_NUDGES: dict[str, str] = {
+    "mr-IN": "अंतिम सेंकंड्स आहेत, मी तुमची माहिती कन्फर्म करून संपवते.",
+    "en-IN": "Just a moment left, let me confirm your details and wrap up.",
+    "hi-IN": "आखिरी सेकंड हैं, मैं आपकी जानकारी कन्फर्म करके बात समाप्त कर रही हूँ।",
+}
+
+
+def build_wrap_up_nudge(language: str = DEFAULT_LANGUAGE) -> str:
+    """Return the short polite wrap-up nudge for the active language."""
+    return _WRAP_UP_NUDGES.get(normalize_language(language), _WRAP_UP_NUDGES[DEFAULT_LANGUAGE])
 
 # Human-readable lead schema matching the dynamic save_lead tool contract.
 LEAD_SCHEMA: dict[str, str] = {
@@ -214,4 +225,5 @@ __all__ = [
     "SAVE_LEAD_PARAMETERS",
     "build_greeting",
     "build_system_prompt",
+    "build_wrap_up_nudge",
 ]

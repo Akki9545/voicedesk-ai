@@ -1,0 +1,649 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Voice Widget</title>
+  <style>
+    :root {
+      --font: 'Inter', 'Segoe UI Variable', 'Segoe UI', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+      --accent: #4f46e5;
+      --accent-2: #6366f1;
+      --accent-soft: #eef2ff;
+      --bg: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-2: #475569;
+      --text-3: #64748b;
+      --ok: #16a34a;
+      --warn: #d97706;
+      --err: #dc2626;
+      --shadow: 0 10px 30px -12px rgba(15, 23, 42, .18);
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; font-family: var(--font); color: var(--text); background: var(--bg); -webkit-font-smoothing: antialiased; }
+    body { display: flex; flex-direction: column; }
+
+    .wf-header {
+      padding: 14px 16px 12px;
+      background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+      color: #fff;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      flex-shrink: 0;
+    }
+    .wf-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .wf-avatar {
+      width: 36px; height: 36px; border-radius: 11px; flex-shrink: 0;
+      background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.3);
+      display: grid; place-items: center; font-weight: 700; font-size: 13px;
+    }
+    .wf-title { margin: 0; font-size: 14.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .wf-sub { margin: 1px 0 0; font-size: 11px; opacity: .9; }
+
+    .wf-body { flex: 1; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: hidden; }
+
+    /* Language selector (pre-call) */
+    .lang-row { display: flex; align-items: center; gap: 8px; }
+    .lang-row label { font-size: 11px; font-weight: 600; color: var(--text-3); }
+    .lang-select {
+      flex: 1; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--border);
+      background: #f8fafc; color: var(--text); font-size: 12.5px; font-family: var(--font);
+    }
+    .lang-select:disabled { opacity: .55; }
+
+    /* Turnstile (injected by the widget config when a site key is present) */
+    #turnstileWrap { display: flex; justify-content: center; min-height: 0; }
+    #turnstileWrap.hidden { display: none; }
+
+    /* Mic stage */
+    .stage {
+      flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center; gap: 10px; min-height: 170px;
+    }
+    .mic-shell { position: relative; width: 96px; height: 96px; display: grid; place-items: center; }
+    .mic-ring { position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--accent); opacity: 0; transform: scale(.72); pointer-events: none; }
+    .stage[data-state="listening"] .mic-ring.r1 { border-color: #22c55e; animation: ringPulse 2s ease-out infinite; }
+    .stage[data-state="listening"] .mic-ring.r2 { border-color: #22c55e; animation: ringPulse 2s ease-out .85s infinite; }
+    .stage[data-state="speaking"] .mic-ring.r1 { border-color: var(--accent); animation: ringPulseFast 1.25s ease-out infinite; }
+    .stage[data-state="speaking"] .mic-ring.r2 { border-color: var(--accent-2); animation: ringPulseFast 1.25s ease-out .45s infinite; }
+    @keyframes ringPulse { 0% {opacity:.55; transform:scale(.68);} 100% {opacity:0; transform:scale(1.08);} }
+    @keyframes ringPulseFast { 0% {opacity:.72; transform:scale(.68);} 100% {opacity:0; transform:scale(1.18);} }
+    .mic-btn {
+      width: 68px; height: 68px; border-radius: 50%; border: none; cursor: pointer;
+      background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+      color: #fff; display: grid; place-items: center; position: relative; z-index: 2;
+      box-shadow: 0 12px 28px rgba(79,70,229,.28);
+      transition: transform .14s ease, background .2s ease;
+    }
+    .mic-btn:hover:not(:disabled) { transform: scale(1.04); }
+    .mic-btn:active:not(:disabled) { transform: scale(.97); }
+    .mic-btn:disabled { opacity: .6; cursor: wait; }
+    .mic-btn svg { width: 26px; height: 26px; }
+    .stage[data-state="listening"] .mic-btn { background: linear-gradient(135deg,#16a34a,#22c55e); box-shadow: 0 12px 28px rgba(22,163,74,.32); }
+    .stage[data-state="speaking"] .mic-btn { transform: scale(1.05); }
+    .stage[data-state="connecting"] .mic-btn { background: linear-gradient(135deg,#d97706,#f59e0b); }
+    .stage[data-state="ended"] .mic-btn { background: linear-gradient(135deg,#dc2626,#ef4444); }
+
+    .status-line { font-size: 13px; font-weight: 600; color: var(--text); min-height: 18px; }
+    .status-line small { display: block; font-weight: 400; font-size: 11px; color: var(--text-3); margin-top: 2px; }
+
+    /* Countdown timer pill */
+    .timer-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 700;
+      padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border);
+      background: #f8fafc; color: var(--text-2);
+    }
+    .timer-pill.warn { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+    .timer-pill.hidden { display: none; }
+
+    .call-actions { display: flex; gap: 8px; justify-content: center; }
+    .call-actions button {
+      padding: 8px 18px; border-radius: 999px; font-size: 12.5px; font-weight: 700;
+      cursor: pointer; border: 1px solid var(--border); font-family: var(--font);
+      transition: filter .15s ease;
+    }
+    .call-actions button:hover { filter: brightness(1.05); }
+    .call-actions button:disabled { opacity: .5; cursor: not-allowed; }
+    #startCallBtn { background: var(--accent); border-color: var(--accent); color: #fff; }
+    #endCallBtn { background: var(--err); border-color: var(--err); color: #fff; display: none; }
+
+    /* Message banners */
+    .banner {
+      font-size: 12px; line-height: 1.45; padding: 9px 11px; border-radius: 11px;
+      border: 1px solid var(--border); background: #f8fafc; color: var(--text-2);
+    }
+    .banner.err { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+    .banner.ok { background: #f0fdf4; border-color: #bbf7d0; color: #15803d; }
+    .banner.hidden { display: none; }
+
+    /* Captions */
+    .captions {
+      height: 118px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+      padding: 2px; scroll-behavior: smooth;
+    }
+    .captions.hidden { display: none; }
+    .cap-empty { margin: auto; text-align: center; font-size: 11.5px; color: var(--text-3); max-width: 240px; padding: 6px; }
+    .cap-row { display: flex; flex-direction: column; max-width: 86%; animation: fadeUp .16s ease; }
+    .cap-row.user { align-self: flex-end; align-items: flex-end; }
+    .cap-row.assistant { align-self: flex-start; align-items: flex-start; }
+    .cap-sender { font-size: 9.5px; font-weight: 600; color: var(--text-3); margin: 0 3px 1px; }
+    .cap-bubble { padding: 6px 10px; border-radius: 11px; font-size: 12px; line-height: 1.45; word-break: break-word; }
+    .cap-row.assistant .cap-bubble { background: #f1f5f9; color: var(--text); border-bottom-left-radius: 4px; }
+    .cap-row.user .cap-bubble { background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+    @keyframes fadeUp { from {opacity:0; transform:translateY(3px);} to {opacity:1; transform:translateY(0);} }
+
+    .wf-footer {
+      padding: 7px 14px; border-top: 1px solid var(--border); background: #f8fafc;
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+      font-size: 10.5px; color: var(--text-3); flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+  <header class="wf-header">
+    <div class="wf-brand">
+      <div class="wf-avatar" id="wfAvatar">AI</div>
+      <div style="min-width:0;">
+        <h1 class="wf-title" id="wfTitle">Talk to AI Receptionist</h1>
+        <p class="wf-sub" id="wfSub">Instant AI Receptionist &middot; live voice</p>
+      </div>
+    </div>
+  </header>
+
+  <div class="wf-body">
+    <div class="lang-row">
+      <label for="langSelect">Language</label>
+      <select id="langSelect" class="lang-select">
+        <option value="hi-IN">Hindi (हिंदी)</option>
+        <option value="mr-IN">Marathi (मराठी)</option>
+        <option value="en-IN">English</option>
+      </select>
+    </div>
+
+    <div id="turnstileWrap" class="hidden"></div>
+
+    <div class="stage" id="stage" data-state="idle">
+      <div class="mic-shell">
+        <span class="mic-ring r1" aria-hidden="true"></span>
+        <span class="mic-ring r2" aria-hidden="true"></span>
+        <button type="button" class="mic-btn" id="micBtn" aria-label="Start voice call">
+          <svg id="micIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="22"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="status-line">
+        <span id="statusText">Tap Start to talk to our AI</span>
+        <small id="statusHint">Free 90-second AI voice call — ask anything, book anything.</small>
+      </div>
+
+      <span class="timer-pill hidden" id="timerPill">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+        <span id="timerText">01:30</span>
+      </span>
+
+      <div class="call-actions">
+        <button type="button" id="startCallBtn">Start Call</button>
+        <button type="button" id="endCallBtn">End Call</button>
+      </div>
+    </div>
+
+    <div class="banner hidden" id="banner" role="alert"></div>
+
+    <div class="captions hidden" id="captions" aria-live="polite">
+      <div class="cap-empty" id="capEmpty">Live captions will appear here during the call.</div>
+    </div>
+  </div>
+
+  <footer class="wf-footer">
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+    <span>Powered by VoiceDesk AI &middot; secure 90-second AI line</span>
+  </footer>
+
+  <script>
+  (() => {
+    'use strict';
+
+    const qs = new URLSearchParams(location.search);
+    const NICHE = (qs.get('niche') || '').trim();
+    const BUSINESS = (qs.get('business') || '').trim();
+    const DEFAULT_LANG = (qs.get('language') || qs.get('lang') || 'hi-IN').trim();
+
+    // ---------- DOM ----------
+    const $ = id => document.getElementById(id);
+    const el = {
+      title: $('wfTitle'), sub: $('wfSub'), avatar: $('wfAvatar'),
+      lang: $('langSelect'), tsWrap: $('turnstileWrap'),
+      stage: $('stage'), mic: $('micBtn'), micIcon: $('micIcon'),
+      status: $('statusText'), hint: $('statusHint'),
+      timerPill: $('timerPill'), timerText: $('timerText'),
+      start: $('startCallBtn'), end: $('endCallBtn'),
+      banner: $('banner'), caps: $('captions'), capEmpty: $('capEmpty'),
+    };
+
+    const LANG_LABEL = { 'hi-IN': 'हिंदी', 'mr-IN': 'मराठी', 'en-IN': 'English' };
+
+    let config = {
+      enabled: false, max_seconds: 90, wrap_up_seconds: 78, max_concurrent: 3,
+      token_ttl_seconds: 60, turnstile_required: false, turnstile_site_key: '',
+      business: BUSINESS,
+    };
+    let turnstileToken = null;
+    let turnstileWidget = null;
+
+    // ---------- Header ----------
+    function applyHeader() {
+      const name = config.business || 'AI Receptionist';
+      el.title.textContent = name;
+      el.avatar.textContent = name.trim().split(/\s+/).slice(0, 2).map(p => p[0]).join('').toUpperCase() || 'AI';
+    }
+
+    // ---------- Public config ----------
+    async function loadConfig() {
+      try {
+        const r = await fetch('/api/widget/config', { credentials: 'omit' });
+        if (!r.ok) throw new Error(String(r.status));
+        const c = await r.json();
+        Object.assign(config, c);
+        if (config.turnstile_required && config.turnstile_site_key) {
+          el.tsWrap.classList.remove('hidden');
+          renderTurnstile();
+        }
+      } catch (_) {
+        showBanner('err', 'Could not reach the AI service. Please try again later.');
+        disableStart();
+      }
+    }
+
+    function renderTurnstile() {
+      const d = document.createElement('div');
+      d.id = 'turnstile';
+      el.tsWrap.appendChild(d);
+      window.onbeforeunload = null;
+      const s = document.createElement('script');
+      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js' + (config.turnstile_site_key ? `?render=explicit` : '');
+      s.async = true;
+      s.onload = () => {
+        if (window.turnstile) {
+          turnstileWidget = window.turnstile.render(d, {
+            sitekey: config.turnstile_site_key,
+            callback: (token) => { turnstileToken = token; },
+          });
+        }
+      };
+      document.head.appendChild(s);
+    }
+
+    // ---------- UI helpers ----------
+    function showBanner(kind, msg) {
+      el.banner.className = `banner ${kind === 'ok' ? 'ok' : kind === 'err' ? 'err' : ''}`;
+      el.banner.textContent = msg;
+      el.banner.classList.remove('hidden');
+    }
+    function hideBanner() { el.banner.classList.add('hidden'); }
+
+    function setStage(state, statusText, hintText) {
+      el.stage.dataset.state = state;
+      if (statusText !== undefined) el.status.textContent = statusText;
+      if (hintText !== undefined) el.hint.textContent = hintText;
+      const active = state === 'listening' || state === 'speaking' || state === 'connecting';
+      el.mic.setAttribute('aria-label', active ? 'End voice call' : 'Start voice call');
+      if (state === 'listening' || state === 'speaking') {
+        el.micIcon.innerHTML = '<rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none"/>';
+      } else {
+        el.micIcon.innerHTML = '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>';
+      }
+      el.end.style.display = (state === 'listening' || state === 'speaking') ? '' : 'none';
+    }
+    function disableStart() {
+      el.start.disabled = true;
+      el.mic.disabled = true;
+      el.lang.disabled = true;
+    }
+
+    function appendCaption(role, text) {
+      const cleaned = String(text || '').trim();
+      if (!cleaned) return;
+      el.caps.classList.remove('hidden');
+      el.capEmpty.classList.add('hidden');
+      const row = document.createElement('div');
+      row.className = `cap-row ${role === 'user' ? 'user' : 'assistant'}`;
+      row.innerHTML = `<span class="cap-sender">${role === 'user' ? 'You' : 'Assistant'}</span>`;
+      const b = document.createElement('div');
+      b.className = 'cap-bubble';
+      b.textContent = cleaned;
+      row.appendChild(b);
+      el.caps.appendChild(row);
+      el.caps.scrollTop = el.caps.scrollHeight;
+    }
+
+    // ---------- Countdown timer ----------
+    let callStartMs = 0, timerInterval = null, wrapShown = false;
+    function startTimer() {
+      callStartMs = Date.now();
+      wrapShown = false;
+      el.timerPill.classList.remove('hidden', 'warn');
+      updateTimer();
+      clearInterval(timerInterval);
+      timerInterval = setInterval(updateTimer, 500);
+    }
+    function updateTimer() {
+      const elapsed = Math.floor((Date.now() - callStartMs) / 1000);
+      const remaining = Math.max(0, config.max_seconds - elapsed);
+      el.timerText.textContent = `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}`;
+      if (!wrapShown && remaining <= Math.max(0, config.max_seconds - config.wrap_up_seconds) + 0 || remaining <= 12) {
+        // highlight the last stretch (matches server wrap-up at max_seconds - 12)
+        if (remaining <= 12 && !wrapShown) { el.timerPill.classList.add('warn'); wrapShown = true; }
+      }
+    }
+    function stopTimer() { clearInterval(timerInterval); timerInterval = null; }
+
+    // ---------- Audio (raw s16le PCM, mirrors dev.html) ----------
+    let SR = 16000;
+    let audioCtx = null, ws = null, processor = null, source = null, silentGain = null, stream = null;
+    let isVoiceActive = false, isStarting = false, nextPlayTime = 0;
+    let activeSources = new Set(), oddByte = null, speakingTimer = null;
+
+    function createAudioContext() {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      try { return new Ctx({ sampleRate: SR }); } catch (_) { return new Ctx(); }
+    }
+    function clearQueuedAudio() {
+      for (const s of activeSources) { try { s.stop(); } catch (_) {} try { s.disconnect(); } catch (_) {} }
+      activeSources.clear();
+      clearTimeout(speakingTimer);
+      nextPlayTime = audioCtx ? audioCtx.currentTime : 0;
+      if (isVoiceActive) setStage('listening', 'Listening…', 'Speak naturally — you can interrupt anytime.');
+    }
+    function playPcmChunk(ab) {
+      if (!audioCtx) return;
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+      let bytes = new Uint8Array(ab);
+      if (oddByte !== null) {
+        const merged = new Uint8Array(1 + bytes.length);
+        merged[0] = oddByte; merged.set(bytes, 1); bytes = merged; oddByte = null;
+      }
+      if (bytes.length % 2 !== 0) { oddByte = bytes[bytes.length - 1]; bytes = bytes.subarray(0, bytes.length - 1); }
+      if (bytes.length === 0) return;
+      const n = bytes.length / 2;
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const s16 = new Int16Array(n);
+      for (let i = 0; i < n; i++) s16[i] = view.getInt16(i * 2, true);
+      const f32 = new Float32Array(n);
+      for (let i = 0; i < n; i++) f32[i] = s16[i] / 32768.0;
+      const buf = audioCtx.createBuffer(1, f32.length, SR);
+      buf.copyToChannel(f32, 0);
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf; src.connect(audioCtx.destination);
+      const now = audioCtx.currentTime;
+      if (nextPlayTime < now) nextPlayTime = now + 0.02;
+      activeSources.add(src);
+      src.onended = () => {
+        activeSources.delete(src);
+        try { src.disconnect(); } catch (_) {}
+        if (activeSources.size === 0 && isVoiceActive) {
+          clearTimeout(speakingTimer);
+          speakingTimer = setTimeout(() => {
+            if (activeSources.size === 0 && isVoiceActive) setStage('listening', 'Listening…', 'Speak naturally — you can interrupt anytime.');
+          }, 220);
+        }
+      };
+      src.start(nextPlayTime);
+      nextPlayTime += buf.duration;
+      setStage('speaking', 'Speaking…', 'Feel free to speak anytime to interrupt.');
+    }
+
+    function stopAudio() {
+      try { if (processor) processor.disconnect(); } catch (_) {}
+      try { if (silentGain) silentGain.disconnect(); } catch (_) {}
+      try { if (source) source.disconnect(); } catch (_) {}
+      try { if (stream) stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+      const ctx = audioCtx; audioCtx = null;
+      if (ctx) { try { ctx.close(); } catch (_) {} }
+      processor = silentGain = source = stream = null;
+      oddByte = null; nextPlayTime = 0;
+    }
+
+    // ---------- Call flow ----------
+    async function startCall() {
+      if (isVoiceActive || isStarting) return;
+      if (!config.enabled) {
+        showBanner('err', 'The AI receptionist is not enabled on this site yet. Please try again later.');
+        return;
+      }
+      isStarting = true;
+      disableStart();
+      hideBanner();
+      setStage('connecting', 'Connecting…', 'Requesting a secure AI line for you.');
+
+      // 1) Mic permission (fail fast with a friendly message).
+      let ctx;
+      try {
+        ctx = createAudioContext();
+        audioCtx = ctx;
+        await ctx.resume().catch(() => {});
+      } catch (_) {
+        isStarting = false;
+        setStage('idle', 'Audio not supported', 'Please try in Chrome, Safari, or Edge.');
+        showBanner('err', 'Your browser could not start audio. Please try a modern browser.');
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, sampleRate: SR },
+        });
+      } catch (_) {
+        stopAudio();
+        isStarting = false;
+        setStage('idle', 'Microphone blocked', 'Allow microphone access, then tap Start Call again.');
+        showBanner('err', 'Microphone permission was denied. Enable it in your browser and try again.');
+        return;
+      }
+
+      // 2) Optional Turnstile token.
+      if (config.turnstile_required && !turnstileToken) {
+        try {
+          if (turnstileWidget) await turnstileWidget.reset();
+        } catch (_) {}
+        showBanner('info', 'Verifying you are human — please complete the quick check…');
+        // Wait (bounded) for the Turnstile callback to supply a token.
+        const t0 = Date.now();
+        while (!turnstileToken && Date.now() - t0 < 30000) await new Promise(r => setTimeout(r, 250));
+        if (!turnstileToken) {
+          stopAudio();
+          isStarting = false;
+          setStage('idle', 'Verification needed', 'Complete the human check, then tap Start Call again.');
+          return;
+        }
+      }
+
+      // 3) Fetch a single-use call token from the server.
+      let tokenResp;
+      try {
+        const r = await fetch('/api/widget/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'omit',
+          body: JSON.stringify({
+            turnstile_token: turnstileToken,
+            niche: NICHE || undefined,
+            language: el.lang.value,
+          }),
+        });
+        tokenResp = await r.json().catch(() => ({}));
+        if (r.status === 429) {
+          stopAudio(); isStarting = false;
+          setStage('idle', 'Daily limit reached', 'Please try again tomorrow.');
+          showBanner('err', tokenResp.error || 'You have reached the daily AI call limit for this website. Please try again tomorrow.');
+          return;
+        }
+        if (r.status === 503) {
+          stopAudio(); isStarting = false;
+          setStage('idle', 'All lines busy', 'Please try again in a minute.');
+          showBanner('err', tokenResp.error || 'All AI lines are busy right now — please try again in a minute.');
+          return;
+        }
+        if (r.status === 400) {
+          stopAudio(); isStarting = false;
+          setStage('idle', 'Check failed', 'Please complete the human check and try again.');
+          showBanner('err', tokenResp.error || 'Human verification failed. Please try again.');
+          return;
+        }
+        if (r.status !== 200 || !tokenResp.token) {
+          stopAudio(); isStarting = false;
+          setStage('idle', 'Could not connect', 'Please try again in a moment.');
+          showBanner('err', tokenResp.error || 'Could not start the AI call. Please try again.');
+          return;
+        }
+      } catch (_) {
+        stopAudio(); isStarting = false;
+        setStage('idle', 'Connection error', 'Please check your connection and try again.');
+        showBanner('err', 'Network error reaching the AI service. Please try again.');
+        return;
+      }
+
+      config.max_seconds = Number(tokenResp.max_seconds) || config.max_seconds;
+      if (Number.isFinite(Number(tokenResp.wrap_up_seconds)) && Number(tokenResp.wrap_up_seconds) > 0) {
+        config.wrap_up_seconds = Number(tokenResp.wrap_up_seconds);
+      }
+
+      // 4) Open the dedicated public voice websocket with the single-use token.
+      source = audioCtx.createMediaStreamSource(stream);
+      processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+      processor.onaudioprocess = (e) => {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        const f32 = e.inputBuffer.getChannelData(0);
+        const s16 = new Int16Array(f32.length);
+        for (let i = 0; i < f32.length; i++) {
+          const v = Math.max(-1, Math.min(1, f32[i]));
+          s16[i] = v < 0 ? v * 0x8000 : v * 0x7FFF;
+        }
+        ws.send(s16.buffer);
+      };
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
+
+      let wsUrl = tokenResp.ws_url || '';
+      if (wsUrl) {
+        const u = new URL(wsUrl);
+        if (!u.searchParams.get('language')) u.searchParams.set('language', el.lang.value);
+        if (NICHE && !u.searchParams.get('niche')) u.searchParams.set('niche', NICHE);
+        wsUrl = u.toString();
+      } else {
+        const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+        wsUrl = `${proto}://${location.host}/ws/widget-voice?token=${encodeURIComponent(tokenResp.token)}`
+          + `&language=${encodeURIComponent(el.lang.value)}${NICHE ? `&niche=${encodeURIComponent(NICHE)}` : ''}`;
+      }
+
+      const socket = new WebSocket(wsUrl);
+      socket.binaryType = 'arraybuffer';
+      ws = socket;
+      startTimer();
+
+      socket.onopen = () => {
+        isStarting = false;
+        isVoiceActive = true;
+        nextPlayTime = audioCtx ? audioCtx.currentTime : 0;
+        setStage('listening', 'Connecting to your AI receptionist…', 'Please wait a moment for the greeting.');
+        el.caps.classList.remove('hidden');
+      };
+
+      socket.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
+          if (m.type === 'transcript') appendCaption('user', m.text);
+          else if (m.type === 'bot_say') appendCaption('assistant', m.text);
+          else if (m.type === 'clear_audio') clearQueuedAudio();
+          else if (m.type === 'wrap_up') {
+            el.timerPill.classList.add('warn');
+            setStage('listening', 'Wrapping up…', 'Our AI is confirming your details — one last question, please.');
+          }
+          else if (m.type === 'lead') {
+            const lead = m.lead || m;
+            showBanner('ok', `We saved your details${lead.name ? ', ' + lead.name : ''}. Our team will reach out shortly.`);
+          }
+          else if (m.type === 'session_ended') {
+            onCallEnded(m.reason === 'time_limit'
+              ? 'Time limit reached — we saved everything we noted. Our team will call you to confirm.'
+              : 'Call ended.');
+          }
+          else if (m.type === 'end') onCallEnded('Call ended.');
+          else if (m.type === 'error') {
+            onCallEnded(null);
+            showBanner('err', m.message || 'The AI call could not be started. Please try again.');
+          }
+        } else if (ev.data instanceof ArrayBuffer) {
+          playPcmChunk(ev.data);
+        }
+      };
+
+      socket.onclose = (ev) => {
+        if (ev.code === 1008) {
+          onCallEnded(null);
+          showBanner('err', 'This call was not authorized on this website. Please refresh and try again.');
+          return;
+        }
+        if (isVoiceActive || isStarting) onCallEnded('Call ended. Our team will follow up shortly.');
+      };
+      socket.onerror = () => {
+        if (isVoiceActive || isStarting) {
+          onCallEnded(null);
+          showBanner('err', 'Connection lost. Please check your network and try again.');
+        }
+      };
+    }
+
+    function onCallEnded(message) {
+      if (!isVoiceActive && !isStarting && message === null && !ws) return;
+      isVoiceActive = false;
+      isStarting = false;
+      stopTimer();
+      try { if (ws && ws.readyState === WebSocket.OPEN) ws.close(); } catch (_) {}
+      ws = null;
+      stopAudio();
+      el.timerPill.classList.add('hidden');
+      el.timerPill.classList.remove('warn');
+      el.start.disabled = false;
+      el.mic.disabled = false;
+      el.lang.disabled = false;
+      setStage('ended', 'All done', 'Tap Start Call to begin a new conversation.');
+      if (message) showBanner('ok', message);
+      // Ask the host page to close the panel after a short moment so the user
+      // can read the final message.
+      setTimeout(() => {
+        try { window.parent.postMessage({ type: 'voicedesk-close' }, '*'); } catch (_) {}
+      }, 6000);
+    }
+
+    function endCallNow() {
+      try { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'end' })); } catch (_) {}
+      onCallEnded('Call ended. We will follow up with your team shortly.');
+    }
+
+    // ---------- Wire up ----------
+    if (DEFAULT_LANG && ['hi-IN', 'mr-IN', 'en-IN'].includes(DEFAULT_LANG)) el.lang.value = DEFAULT_LANG;
+    el.lang.value = el.lang.value || 'hi-IN';
+    el.mic.addEventListener('click', () => (isVoiceActive ? endCallNow() : startCall()));
+    el.start.addEventListener('click', startCall);
+    el.end.addEventListener('click', endCallNow);
+    window.addEventListener('beforeunload', () => { stopAudio(); try { ws && ws.close(); } catch (_) {} });
+
+    applyHeader();
+    loadConfig().then(() => {
+      el.mic.disabled = !config.enabled;
+      el.start.disabled = !config.enabled;
+      if (!config.enabled) {
+        showBanner('err', 'The AI receptionist is not enabled for this website yet. Please contact the site owner.');
+      }
+    });
+  })();
+  </script>
+</body>
+</html>

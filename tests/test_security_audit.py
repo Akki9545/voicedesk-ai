@@ -77,6 +77,17 @@ class SecurityAuditBase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        # Under a combined ``unittest discover`` run the sibling module
+        # (test_widget) may have mutated the shared os.environ / cached settings.
+        # Re-assert this suite's env and clear the config cache before the
+        # shared TestClient's lifespan runs, so the app reads *this* suite's
+        # credentials and throwaway DB.
+        global _ENV_OVERRIDES
+        for _k, _v in _ENV_OVERRIDES.items():
+            os.environ[_k] = _v
+        from app.config import get_settings
+
+        get_settings.cache_clear()
         cls._client_cm = TestClient(app)
         cls.client = cls._client_cm.__enter__()
         _reset_limiters()

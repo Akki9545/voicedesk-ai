@@ -83,6 +83,22 @@ class Settings(BaseModel):
     deepgram_model: str = Field(default="nova-3")
     deepgram_language: str = Field(default="hi")
 
+    # -- Public website voice widget ----------------------------------------
+    # Comma-separated allowed *embedding* site origins for the public widget
+    # (never "*"). Empty => the public widget is disabled (fail-closed).
+    widget_allowed_origins: str = Field(default="")
+    # Hard server-side call cap for public widget sessions (seconds). The UI
+    # gets a gentle wrap-up a few seconds earlier and the pipeline is torn down
+    # at this limit so no extra API billing occurs.
+    widget_max_seconds: int = Field(default=90)
+    # Maximum concurrently active public widget voice sessions, globally.
+    widget_max_concurrent: int = Field(default=3)
+    # Optional Cloudflare Turnstile keys. When widget_turnstile_secret_key is
+    # set, tokens must be verified server-side before a call token is issued;
+    # otherwise the widget relies on strict Origin + per-IP rate limits.
+    turnstile_site_key: str | None = Field(default=None)
+    turnstile_secret_key: str | None = Field(default=None)
+
     # Audio sample rate shared by browser mic, STT, TTS, pipeline, transport,
     # and browser playback (Sarvam Realtime STT accepts 8000 or 16000 Hz).
     audio_sample_rate: int = Field(default=16000)
@@ -110,6 +126,13 @@ class Settings(BaseModel):
         if not (0.5 <= v <= 2.0):
             raise ValueError("sarvam_tts_pace must be between 0.5 and 2.0")
         return v
+
+    @field_validator("widget_max_seconds")
+    @classmethod
+    def _validate_widget_max_seconds(cls, v: int) -> int:
+        # Hard billing cap: public widget calls can never exceed 90 seconds,
+        # even when WIDGET_MAX_SECONDS is configured higher.
+        return min(v, 90)
 
     # -- Presence checks (booleans only) ------------------------------------
     @property
@@ -139,6 +162,26 @@ class Settings(BaseModel):
             if self.stt_provider == "sarvam"
             else self.deepgram_configured
         )
+
+    @property
+    def widget_turnstile_enabled(self) -> bool:
+        return bool(self.turnstile_secret_key)
+
+    def widget_allowed_origin_set(self) -> set[str]:
+        """Normalized (no trailing slash) set of allowed widget origins.
+
+        An empty/whitespace entry never yields ``*`` — the widget is
+        fail-closed unless a concrete origin is listed.
+        """
+        raw = self.widget_allowed_origins
+        if not raw:
+            return set()
+        out: set[str] = set()
+        for part in raw.split(","):
+            o = part.strip().rstrip("/")
+            if o:
+                out.add(o)
+        return out
 
 
 def _env(key: str, default: str | None = None) -> str | None:
@@ -179,4 +222,9 @@ def get_settings() -> Settings:
         deepgram_model=_env("DEEPGRAM_MODEL", "nova-3") or "nova-3",
         deepgram_language=_env("DEEPGRAM_LANGUAGE", "hi") or "hi",
         audio_sample_rate=int(_env("AUDIO_SAMPLE_RATE", "16000") or 16000),
+        widget_allowed_origins=_env("WIDGET_ALLOWED_ORIGINS") or "",
+        widget_max_seconds=int(_env("WIDGET_MAX_SECONDS", "90") or 90),
+        widget_max_concurrent=int(_env("WIDGET_MAX_CONCURRENT", "3") or 3),
+        turnstile_site_key=_env("TURNSTILE_SITE_KEY"),
+        turnstile_secret_key=_env("TURNSTILE_SECRET_KEY"),
     )

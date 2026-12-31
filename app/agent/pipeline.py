@@ -30,6 +30,8 @@ Prompt 2 (Plivo): swap ``RawPCMWebSocketSerializer`` for the bundled
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 from typing import Any
 
 from loguru import logger
@@ -77,7 +79,7 @@ from app.agent.niches import (
     normalize_language,
     resolve_business_name,
 )
-from app.agent.prompt import build_greeting, build_system_prompt
+from app.agent.prompt import build_greeting, build_system_prompt, build_wrap_up_nudge
 from app.config import get_settings
 from app.webhooks.lead_sync import (
     build_lead_webhook_payload,
@@ -89,8 +91,66 @@ __all__ = [
     "make_save_lead_tool",
     "build_voice_services",
     "start_voice_session",
+    "start_session_cap_timer",
     "stop_voice_session",
 ]
+
+
+def start_session_cap_timer(
+    cap_sec: int | None,
+    warn_at: int | None,
+    *,
+    on_wrap_up,
+    on_session_ended,
+    on_cap_hit,
+) -> "asyncio.Task | None":
+    """Start a server-side asyncio timer that enforces the strict session cap.
+
+    This is the *single source of truth* for the 90-second (or configured)
+    hard cap. It is extracted into a module-level, hook-injected coroutine so
+    it is trivially unit-testable with a short ``cap_sec`` override (e.g. 2s):
+
+      * after ``warn_at`` seconds it fires ``on_wrap_up`` (a gentle spoken
+        nudge + a ``wrap_up`` JSON event);
+      * at ``cap_sec`` seconds it fires ``on_session_ended`` (a
+        ``session_ended`` JSON event with ``reason="time_limit"``) and then
+        ``on_cap_hit`` (which cancels the pipeline so zero extra API billing
+        occurs).
+
+    Returns the ``asyncio.Task`` running the timer (or ``None`` when no cap or
+    warning is configured — no timer is started).
+    """
+    if cap_sec is None and warn_at is None:
+        return None
+
+    async def _run() -> None:
+        try:
+            if warn_at is not None and warn_at > 0:
+                await asyncio.sleep(warn_at)
+                try:
+                    await on_wrap_up()
+                except Exception:
+                    logger.exception("Session-cap wrap-up hook failed")
+            if cap_sec is not None and cap_sec > 0:
+                remaining = max(0, cap_sec - (warn_at or 0))
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
+                try:
+                    await on_session_ended()
+                except Exception:
+                    logger.exception("Session-cap end event failed to push")
+                try:
+                    result = on_cap_hit()
+                    if inspect.isawaitable(result):
+                        await result
+                except Exception:
+                    logger.exception("Session-cap teardown hook failed")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Session cap timer raised unexpectedly")
+
+    return asyncio.create_task(_run())
 
 
 # ---------------------------------------------------------------------------
@@ -102,8 +162,15 @@ def make_save_lead_tool(
     *,
     call_id: str | None = None,
     language: str = DEFAULT_LANGUAGE,
+    source: str = "voice",
+    on_lead=None,
 ):
-    """Create a session-scoped ``save_lead`` tool stamped with niche & business."""
+    """Create a session-scoped ``save_lead`` tool stamped with niche & business.
+
+    ``on_lead`` (optional coroutine) is called with the persisted lead record
+    after the webhook is scheduled — used to push a live ``lead`` event to the
+    browser UI (the public widget cannot poll the auth-protected /api/leads).
+    """
     resolved_niche = get_niche(niche_id)["id"]
     resolved_business = resolve_business_name(resolved_niche, business_name)
     resolved_language = normalize_language(language)
@@ -148,11 +215,21 @@ def make_save_lead_tool(
                 requirement=requirement,
                 preferred_slot=preferred_slot,
                 notes=notes,
+                source=source,
                 webhook_status="not_configured",
             )
             initial_status, _ = schedule_lead_webhook(lead_record)
         except Exception:
             logger.exception("save_lead persistence/webhook scheduling failed")
+
+        # Live-notify the UI of the captured lead (public widget path).
+        if on_lead is not None and lead_record is not None:
+            try:
+                result = on_lead(lead_record)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception:
+                logger.exception("save_lead on_lead callback failed")
 
         payload = build_lead_webhook_payload(
             lead_id=lead_record["id"] if lead_record else "",
@@ -168,11 +245,12 @@ def make_save_lead_tool(
             created_at=lead_record["created_at"] if lead_record else None,
         )
         logger.info(
-            "save_lead -> call_id={} lead_id={} niche={} business={} webhook_status={}",
+            "save_lead -> call_id={} lead_id={} niche={} business={} source={} webhook_status={}",
             call_id,
             lead_record["id"] if lead_record else None,
             resolved_niche,
             resolved_business,
+            source,
             initial_status,
         )
         return {
@@ -470,6 +548,10 @@ async def start_voice_session(
     business_name: str | None = None,
     language: str | None = None,
     call_id: str | None = None,
+    lead_source: str = "voice",
+    max_session_seconds: int | None = None,
+    wrap_up_seconds: int | None = None,
+    on_lead=None,
 ) -> WorkerRunner:
     """Build the transport + pipeline for one /ws/voice session.
 
@@ -477,6 +559,12 @@ async def start_voice_session(
     and ``language`` override the defaults for this session only (used by the
     browser console). Every session gets a fresh ``LLMContext`` so switching
     niches or languages never leaks prior conversation history.
+
+    ``max_session_seconds`` + ``wrap_up_seconds`` implement the strict
+    server-side call cap for public widget sessions: at ``wrap_up_seconds`` a
+    polite wrap-up nudge is spoken + a JSON event is emitted; at
+    ``max_session_seconds`` the pipeline is torn down so no extra API billing
+    occurs. ``lead_source`` tags any captured lead (``website_widget`` etc.).
     """
     s = get_settings()
     resolved_speaker = tts_speaker or s.sarvam_tts_speaker
@@ -485,6 +573,11 @@ async def start_voice_session(
     resolved_niche_id = niche["id"]
     resolved_business = resolve_business_name(resolved_niche_id, business_name)
     resolved_language = normalize_language(language)
+    cap_sec = int(max_session_seconds) if max_session_seconds and int(max_session_seconds) > 0 else None
+    warn_at = int(wrap_up_seconds) if wrap_up_seconds and int(wrap_up_seconds) > 0 else None
+    if cap_sec and (warn_at is None or warn_at >= cap_sec):
+        # Default the gentle wrap-up to 12s before the hard cap.
+        warn_at = max(5, cap_sec - 12)
 
     # Browser mic test uses raw-PCM + JSON events. For Plivo (Prompt 2), pass
     # PlivoFrameSerializer(params=InputParams(auto_hang_up=True, ...)) instead.
@@ -529,11 +622,20 @@ async def start_voice_session(
         vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=0.55)),
         user_mute_strategies=[MuteUntilFirstBotCompleteUserMuteStrategy()],
     )
+    # Live "lead captured" push to the browser UI (admin dashboard and the
+    # public widget both receive a {"type": "lead"} event they can render).
+    async def _on_lead_push(lead: dict[str, Any]) -> None:
+        await transport.output().push_frame(
+            OutputTransportMessageUrgentFrame({"type": "lead", "lead": lead})
+        )
+
     save_lead_tool = make_save_lead_tool(
         resolved_niche_id,
         resolved_business,
         call_id=call_id,
         language=resolved_language,
+        source=lead_source,
+        on_lead=_on_lead_push,
     )
     context = LLMContext(tools=[save_lead_tool])
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
@@ -581,6 +683,33 @@ async def start_voice_session(
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
 
+    # ------------------------------------------------------------------
+    # Strict server-side call cap (public widget sessions).
+    # Starts the moment the pipeline runs. At ``warn_at`` seconds a polite
+    # wrap-up is spoken + a JSON event is emitted; at ``cap_sec`` the pipeline
+    # is cancelled so zero extra API billing happens.
+    # ------------------------------------------------------------------
+    async def _push_wrap_up() -> None:
+        nudge = build_wrap_up_nudge(resolved_language)
+        logger.info("Voice session {} wrap-up nudge at {}s", call_id, warn_at)
+        await transport.input().push_frame(TTSSpeakFrame(text=nudge, interruptible=True))
+        await transport.output().push_frame(
+            OutputTransportMessageUrgentFrame({"type": "wrap_up", "message": "Wrapping up shortly"})
+        )
+
+    async def _push_session_ended() -> None:
+        await transport.output().push_frame(
+            OutputTransportMessageUrgentFrame({"type": "session_ended", "reason": "time_limit"})
+        )
+
+    cap_task = start_session_cap_timer(
+        cap_sec,
+        warn_at,
+        on_wrap_up=_push_wrap_up,
+        on_session_ended=_push_session_ended,
+        on_cap_hit=lambda: runner.cancel(),
+    )
+
     # Greet the caller immediately (non-interruptible), then let the agent drive the call.
     @transport.event_handler("on_client_connected")
     async def _on_connected(transport_, websocket_):
@@ -601,14 +730,22 @@ async def start_voice_session(
     @transport.event_handler("on_client_disconnected")
     async def _on_disconnected(transport_, websocket_):
         logger.info("voice client disconnected — cancelling session")
+        _cancel_cap_task(cap_task)
         await runner.cancel()
 
     @transport.event_handler("on_session_timeout")
     async def _on_timeout(transport_, websocket_):
         logger.info("voice session idle timeout")
+        _cancel_cap_task(cap_task)
         await runner.cancel()
 
     return runner
+
+
+def _cancel_cap_task(cap_task: "asyncio.Task | None") -> None:
+    """Best-effort cancellation of a running session-cap timer (no-op if finished)."""
+    if cap_task is not None and not cap_task.done():
+        cap_task.cancel()
 
 
 async def stop_voice_session(runner: WorkerRunner) -> None:

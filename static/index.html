@@ -2234,6 +2234,38 @@
 
             <!-- Right: JSON Payload Preview + Embed Snippet -->
             <div class="stack">
+              <!-- Website AI Voice Widget (public embed) -->
+              <article class="card">
+                <div class="card-header">
+                  <div>
+                    <h3 class="card-title">Website AI Voice Widget</h3>
+                    <p class="card-subtitle">Embed the "Talk to AI" button on any customer website</p>
+                  </div>
+                  <span class="pill pill-neutral" id="widgetPill">Not Configured</span>
+                </div>
+                <div class="card-body">
+                  <p class="field-hint" style="margin:0 0 10px;">
+                    Paste this 1-line snippet into your site's <code>&lt;head&gt;</code>. It injects a floating
+                    <strong>Talk to AI</strong> voice receptionist with a live <strong>90-second</strong> cap, language
+                    selector, and countdown — and captured leads land here in <strong>Leads CRM</strong>.
+                  </p>
+                  <div class="code-box">
+                    <pre id="widgetEmbedCode" style="white-space:pre-wrap;word-break:break-all;"></pre>
+                  </div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 0;">
+                    <button type="button" class="btn btn-primary btn-sm" id="copyWidgetEmbedBtn">Copy Snippet</button>
+                    <span class="pill pill-neutral" id="widgetLimitPill">90s cap</span>
+                  </div>
+                  <div class="field" style="margin-top:2px;">
+                    <label for="widgetOriginsInput" style="display:block;margin-bottom:5px;font-size:11.5px;font-weight:600;color:var(--text-muted);">
+                      Allowed Website Origins
+                    </label>
+                    <input type="text" class="input" style="height:34px;font-size:12px;" id="widgetOriginsInput" readonly placeholder="Set WIDGET_ALLOWED_ORIGINS in .env to enable" />
+                    <span class="field-hint" id="widgetOriginsHint">When enabled, only the listed origins can load the widget (never <code>*</code>).</span>
+                  </div>
+                </div>
+              </article>
+
               <article class="card">
                 <div class="card-header">
                   <div>
@@ -2916,6 +2948,9 @@
               <td>
                 <div class="cell-primary">${escapeHtml(name)}</div>
                 <div class="cell-secondary tabular">${escapeHtml(phone || 'Phone not shared')}</div>
+                ${String(l.source || 'voice') === 'website_widget'
+                  ? `<div style="margin-top:5px;"><span class="pill pill-info" title="Captured via the embedded Website AI Voice Widget">Web Widget</span></div>`
+                  : ''}
               </td>
               <td>
                 <div class="cell-primary" style="font-weight:500;">${escapeHtml(req)}</div>
@@ -3679,6 +3714,7 @@
           syncReceiverToggleUI();
           updatePayloadPreview();
           updateEmbedSnippet();
+          updateWidgetCard();
           if (s.webhook_url === getBuiltinReceiverUrl()) {
             loadReceiverLogs();
           }
@@ -3686,6 +3722,42 @@
           showToast('error', 'Failed to load settings', err.message);
         }
       }
+
+      async function updateWidgetCard() {
+        const code = $('widgetEmbedCode');
+        const pill = $('widgetPill');
+        const limitPill = $('widgetLimitPill');
+        const originsInput = $('widgetOriginsInput');
+        const snippet = `<script src="${location.origin}/widget.js" data-title="Talk to AI Receptionist" data-niche="${$('embedNiche').value || 'skin_hair'}"></scr` + `ipt>`;
+        code.textContent = snippet;
+        try {
+          const w = await apiJson('/api/widget/status');
+          const enabled = Boolean(w.enabled);
+          pill.className = `pill ${enabled ? 'pill-success' : 'pill-neutral'}`;
+          pill.textContent = enabled ? 'Enabled' : 'Not Configured';
+          const secs = Number(w.max_seconds) || 90;
+          limitPill.textContent = `${secs}s cap · ${w.max_concurrent} concurrent · ${w.turnstile_required ? 'Turnstile on' : 'Turnstile off'}`;
+          const origins = Array.isArray(w.allowed_origins) ? w.allowed_origins : [];
+          originsInput.value = origins.join(', ');
+          originsInput.placeholder = enabled ? '' : 'Set WIDGET_ALLOWED_ORIGINS in .env to enable';
+        } catch (_) {
+          pill.className = 'pill pill-neutral';
+          pill.textContent = 'Status Unavailable';
+        }
+      }
+
+      $('copyWidgetEmbedBtn')?.addEventListener('click', async () => {
+        const snippet = $('widgetEmbedCode').textContent;
+        try {
+          await navigator.clipboard.writeText(snippet);
+          showToast('success', 'Widget snippet copied', 'Paste it into your website\'s <head>.');
+        } catch (_) {
+          const ta = document.createElement('textarea');
+          ta.value = snippet; document.body.appendChild(ta); ta.select();
+          document.execCommand('copy'); ta.remove();
+          showToast('success', 'Widget snippet copied', '');
+        }
+      });
 
       async function loadReceiverLogs() {
         try {

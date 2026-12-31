@@ -136,6 +136,7 @@ def init_db(db_path: Path | None = None) -> Path:
                     requirement       TEXT NOT NULL DEFAULT '',
                     preferred_slot    TEXT NOT NULL DEFAULT '',
                     notes             TEXT NOT NULL DEFAULT '',
+                    source            TEXT NOT NULL DEFAULT 'voice',
                     lead_status       TEXT NOT NULL DEFAULT 'new'
                                       CHECK (lead_status IN ('new', 'contacted', 'converted')),
                     webhook_status    TEXT NOT NULL DEFAULT 'not_configured'
@@ -167,6 +168,12 @@ def init_db(db_path: Path | None = None) -> Path:
                 CREATE INDEX IF NOT EXISTS idx_leads_call_id ON leads(call_id);
                 """
             )
+            # Migrate pre-source schemas: add leads.source if the column is missing.
+            cols = [row[1] for row in conn.execute("PRAGMA table_info(leads)").fetchall()]
+            if "source" not in cols:
+                conn.execute(
+                    "ALTER TABLE leads ADD COLUMN source TEXT NOT NULL DEFAULT 'voice'"
+                )
             # Seed missing settings keys from .env/defaults without overwriting user edits.
             for key, val in defaults.items():
                 conn.execute(
@@ -626,6 +633,7 @@ def save_lead(
     notes: str = "",
     lead_status: str = "new",
     webhook_status: str = "not_configured",
+    source: str = "voice",
     lead_id: str | None = None,
     created_at: str | None = None,
     db_path: Path | None = None,
@@ -654,6 +662,7 @@ def save_lead(
         "requirement": (requirement or "").strip(),
         "preferred_slot": (preferred_slot or "").strip(),
         "notes": (notes or "").strip(),
+        "source": (source or "voice").strip() or "voice",
         "lead_status": lead_status,
         "webhook_status": webhook_status,
         "webhook_http_code": None,
@@ -668,10 +677,10 @@ def save_lead(
                 """
                 INSERT INTO leads (
                     id, call_id, niche, business_name, language,
-                    name, phone, requirement, preferred_slot, notes,
+                    name, phone, requirement, preferred_slot, notes, source,
                     lead_status, webhook_status, webhook_http_code, webhook_response,
                     created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
                 """,
                 (
                     record["id"],
@@ -684,6 +693,7 @@ def save_lead(
                     record["requirement"],
                     record["preferred_slot"],
                     record["notes"],
+                    record["source"],
                     record["lead_status"],
                     record["webhook_status"],
                     record["created_at"],
@@ -715,6 +725,7 @@ def list_leads(
     *,
     niche: str | None = None,
     webhook_status: str | None = None,
+    source: str | None = None,
     search: str | None = None,
     limit: int = 100,
     db_path: Path | None = None,
@@ -729,6 +740,9 @@ def list_leads(
     if webhook_status and webhook_status.strip():
         clauses.append("webhook_status = ?")
         params.append(webhook_status.strip().lower())
+    if source and source.strip():
+        clauses.append("source = ?")
+        params.append(source.strip().lower())
     if search and search.strip():
         like = f"%{search.strip()}%"
         clauses.append(

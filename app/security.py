@@ -53,6 +53,22 @@ SARVAM_LEAD_RATE_WINDOW_SEC = int(os.environ.get("SARVAM_LEAD_RATE_WINDOW_SEC", 
 WS_MAX_GLOBAL_SESSIONS = int(os.environ.get("WS_MAX_GLOBAL_SESSIONS", "16"))
 WS_MAX_PER_SESSION_SESSIONS = int(os.environ.get("WS_MAX_PER_SESSION_SESSIONS", "2"))
 MAX_REQUEST_BODY_BYTES = int(os.environ.get("MAX_REQUEST_BODY_BYTES", str(1024 * 1024)))
+
+# ---------------------------------------------------------------------------
+# Public website voice-widget tunables (see POST /api/widget/token + /ws/widget-voice)
+# ---------------------------------------------------------------------------
+# Widget call tokens are single-use, bound to the issuing client IP + allowed
+# origin, and valid for exactly this many seconds.
+WIDGET_TOKEN_TTL_SEC = int(os.environ.get("WIDGET_TOKEN_TTL_SEC", "60"))
+# Per-IP widget session quotas: at most N per rolling hour, M per rolling day.
+WIDGET_RATE_MAX_PER_HOUR = int(os.environ.get("WIDGET_RATE_MAX_PER_HOUR", "3"))
+WIDGET_RATE_MAX_PER_DAY = int(os.environ.get("WIDGET_RATE_MAX_PER_DAY", "10"))
+WIDGET_RATE_WINDOW_HOUR_SEC = 3600.0
+WIDGET_RATE_WINDOW_DAY_SEC = 86400.0
+WIDGET_MAX_CONCURRENT = int(os.environ.get("WIDGET_MAX_CONCURRENT", "3"))
+# Hard billing cap for public widget calls — a concurrency slot can never run
+# past the call cap plus a small grace window.
+WIDGET_MAX_SECONDS = int(os.environ.get("WIDGET_MAX_SECONDS", "90"))
 # Internal mode flag: when true, the built-in test-receiver URL is allowed
 # and delivered in-process instead of via a server-side HTTP call.
 WEBHOOK_INTERNAL_MODE = os.environ.get("WEBHOOK_INTERNAL_MODE", "1").strip().lower() in {
@@ -278,6 +294,202 @@ def ws_release_session(username: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Public website voice widget — single-use tokens, per-IP rate limits, concurrency
+# ---------------------------------------------------------------------------
+# In-memory (short-lived) store so leaked/external tokens cannot be replayed
+# or forged. Token = ``payload.signature`` where payload encodes
+# ``nonce|ip|origin|issued_ts`` and signature is HMAC-SHA256 under
+# SESSION_SECRET (falling back to a process-private key when unset).
+_widget_token_lock = threading.Lock()
+_widget_tokens: dict[str, dict[str, Any]] = {}
+_widget_live_sessions = 0  # number of *live* /ws/widget-voice sessions
+_widget_rate_buckets: dict[str, deque[float]] = defaultdict(deque)  # client_ip -> issue timestamps
+_widget_process_secret = secrets.token_bytes(32)  # used only when SESSION_SECRET is unset
+
+
+def _widget_signing_key() -> bytes:
+    s = get_session_secret()
+    return s.encode("utf-8") if s else _widget_process_secret
+
+
+def _widget_hmac(payload: str) -> str:
+    return hmac.new(_widget_signing_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def widget_max_concurrent() -> int:
+    return WIDGET_MAX_CONCURRENT
+
+
+def widget_record_session(client_ip: str) -> tuple[bool, str]:
+    """Record a new widget session for ``client_ip`` (per-IP hourly + daily quota).
+
+    Returns ``(ok, reason)``. On success the timestamp is recorded so subsequent
+    calls within the same windows count against the quota.
+    """
+    now = time.time()
+    with _widget_token_lock:
+        q = _widget_rate_buckets[client_ip]
+        while q and (now - q[0]) > WIDGET_RATE_WINDOW_DAY_SEC:
+            q.popleft()
+        hour_hits = sum(1 for t in q if (now - t) <= WIDGET_RATE_WINDOW_HOUR_SEC)
+        day_hits = len(q)
+        if hour_hits >= WIDGET_RATE_MAX_PER_HOUR:
+            return False, "hourly"
+        if day_hits >= WIDGET_RATE_MAX_PER_DAY:
+            return False, "daily"
+        q.append(now)
+        return True, ""
+
+
+def widget_issue_token(client_ip: str, origin: str) -> str:
+    """Mint a single-use, HMAC-signed widget call token bound to (ip, origin)."""
+    ts = time.time()
+    nonce = secrets.token_urlsafe(16)
+    payload = f"{nonce}|{client_ip}|{origin}|{ts:.6f}"
+    sig = _widget_hmac(payload)
+    token = f"{payload}.{sig}"
+    with _widget_token_lock:
+        _widget_tokens[token] = {"ip": client_ip, "origin": origin, "ts": ts, "consumed": False}
+        # Bound memory: drop tokens older than their TTL.
+        for stale in [t for t, e in _widget_tokens.items() if (ts - e["ts"]) > WIDGET_TOKEN_TTL_SEC * 2]:
+            _widget_tokens.pop(stale, None)
+    return token
+
+
+def widget_validate_token(token: str, *, client_ip: str, origin: str | None = None) -> tuple[bool, str]:
+    """Verify + consume a widget token. Returns ``(ok, reason)``.
+
+    Rejects malformed, unsigned, expired, IP-mismatched, or already-used
+    tokens. Consume is atomic under the lock so a token works exactly once.
+    The token's ``origin`` binding is checked by the caller (see
+    :func:`app.widget.token_origin_binding_ok`) only when the websocket
+    originated from an allowed embedding site.
+    """
+    if not token:
+        return False, "missing token"
+    parts = token.rsplit(".", 1)
+    if len(parts) != 2:
+        return False, "malformed token"
+    payload, sig = parts
+    expected = _widget_hmac(payload)
+    if not hmac.compare_digest(expected, sig):
+        return False, "invalid token signature"
+    fields = payload.split("|")
+    if len(fields) != 4:
+        return False, "malformed token"
+    _nonce, tok_ip, tok_origin, ts_s = fields
+    try:
+        ts = float(ts_s)
+    except ValueError:
+        return False, "invalid token timestamp"
+    if (time.time() - ts) > WIDGET_TOKEN_TTL_SEC:
+        return False, "token expired"
+    # IP binding — enforce only when both sides carry a concrete value.
+    if client_ip and client_ip != "unknown" and tok_ip and tok_ip != "unknown" and client_ip != tok_ip:
+        return False, "token IP mismatch"
+    # (``origin`` is reserved for future frameless-design enforcement; see
+    # :func:`widget_token_origin` + :func:`widget.token_origin_binding_ok`.)
+    del origin, tok_origin
+    with _widget_token_lock:
+        entry = _widget_tokens.get(token)
+        if entry is None or entry["consumed"]:
+            return False, "token already used"
+        entry["consumed"] = True
+    return True, ""
+
+
+def widget_token_origin(token: str) -> str | None:
+    """Return the embedding-site origin a widget token was issued for."""
+    parts = (token or "").rsplit(".", 1)
+    if len(parts) != 2:
+        return None
+    payload = parts[0]
+    expected = _widget_hmac(payload)
+    if not hmac.compare_digest(expected, parts[1]):
+        return None
+    fields = payload.split("|")
+    if len(fields) != 4:
+        return None
+    return fields[2] or None
+
+
+def widget_live_session_count() -> int:
+    """How many public widget voice sessions are currently live."""
+    with _widget_token_lock:
+        return _widget_live_sessions
+
+
+def widget_can_accept_live_session() -> bool:
+    """True when there is spare capacity for another live widget call.
+
+    Used as a *soft* pre-check at token-issue time (503 when full) and as the
+    binding gate when a websocket session actually starts.
+    """
+    with _widget_token_lock:
+        return _widget_live_sessions < WIDGET_MAX_CONCURRENT
+
+
+def widget_acquire_session() -> bool:
+    """Reserve one live-session slot; returns False when the cap is full."""
+    global _widget_live_sessions
+    with _widget_token_lock:
+        if _widget_live_sessions >= WIDGET_MAX_CONCURRENT:
+            return False
+        _widget_live_sessions += 1
+        return True
+
+
+def widget_release_session() -> None:
+    """Release a live-session slot (idempotent floor at zero)."""
+    global _widget_live_sessions
+    with _widget_token_lock:
+        _widget_live_sessions = max(0, _widget_live_sessions - 1)
+
+
+def _reset_for_widget_tests() -> None:
+    global _widget_live_sessions
+    with _widget_token_lock:
+        _widget_tokens.clear()
+        _widget_rate_buckets.clear()
+        _widget_live_sessions = 0
+
+
+def verify_turnstile(token: str, client_ip: str | None = None, secret: str | None = None) -> tuple[bool, str]:
+    """Verify a Cloudflare Turnstile token server-side.
+
+    Fails closed (``(False, reason)``) when no secret is configured, the token
+    is empty, the network check is unreachable, or Cloudflare reports it
+    invalid. When ``client_ip`` is given, ``hostname`` is not — IP-based
+    scoring is preferred.
+    """
+    secret = (secret or os.environ.get("TURNSTILE_SECRET_KEY") or "").strip()
+    token = (token or "").strip()
+    if not secret:
+        return False, "turnstile not configured"
+    if not token:
+        return False, "missing turnstile token"
+    try:
+        import httpx
+
+        data = {"secret": secret, "response": token}
+        if client_ip:
+            data["remoteip"] = client_ip
+        resp = httpx.post(
+            "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+            data=data,
+            timeout=5.0,
+        )
+        if resp.status_code != 200:
+            return False, "turnstile verification unavailable"
+        body = resp.json()
+        if not body.get("success"):
+            return False, "turnstile token rejected"
+        return True, ""
+    except Exception as exc:  # network / JSON failure — fail closed
+        return False, f"turnstile verification failed: {exc}"
+
+
+# ---------------------------------------------------------------------------
 # CORS / allowed origins
 # ---------------------------------------------------------------------------
 def allowed_origins() -> set[str]:
@@ -444,6 +656,15 @@ __all__ = [
     "session_secret_configured",
     "validate_outbound_webhook_url",
     "verify_admin_password",
+    "verify_turnstile",
     "ws_acquire_session",
     "ws_release_session",
+    "widget_acquire_session",
+    "widget_can_accept_live_session",
+    "widget_issue_token",
+    "widget_live_session_count",
+    "widget_max_concurrent",
+    "widget_record_session",
+    "widget_release_session",
+    "widget_validate_token",
 ]

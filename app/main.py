@@ -48,7 +48,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from loguru import logger
 from pydantic import BaseModel, Field
 
-from app import db, security
+from app import db, security, widget
 from app.agent.niches import (
     DEFAULT_LANGUAGE,
     DEFAULT_NICHE_ID,
@@ -217,8 +217,77 @@ _SECURITY_HEADERS = {
 }
 
 
+def _widget_frame_csp(allowed_origins: set[str]) -> str:
+    """CSP for the public ``/widget-frame`` document.
+
+    It may be framed *only* by the allowed embedding sites — the frame-ancestors
+    directive is built from ``WIDGET_ALLOWED_ORIGINS`` and never uses ``*``. When
+    no origin is configured the widget is disabled, so the frame is denied.
+    """
+    ancestors = " ".join(f"'{o}'" for o in sorted(allowed_origins)) if allowed_origins else "'none'"
+    return (
+        "default-src 'self'; "
+        "script-src 'self' https://challenges.cloudflare.com 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: https://challenges.cloudflare.com; "
+        "connect-src 'self' ws: wss: https://challenges.cloudflare.com; "
+        "frame-src 'self'; "
+        f"frame-ancestors {ancestors}; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'"
+    )
+
+
+_WIDGET_CORS_PATHS = {"/api/widget/token", "/api/widget/config"}
+_WIDGET_PUBLIC_PATHS = {"/widget.js", "/widget-frame"} | _WIDGET_CORS_PATHS
+
+
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
+    path = request.url.path
+    allowed_origins = widget.widget_allowed_origins()
+    req_origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    widget_origin_ok = bool(req_origin) and req_origin in {o.rstrip("/") for o in allowed_origins}
+
+    # Public widget surfaces: the customer's website (an allowed origin) reaches
+    # /api/widget/* + /widget.js cross-origin, so echo that exact origin (never
+    # *) and answer preflights for the JSON endpoints.
+    if path in _WIDGET_PUBLIC_PATHS:
+        # Answer widget-origin preflights *here* (before the inner
+        # CORSMiddleware, which does not know the widget origins) so the
+        # customer site's cross-origin POST /api/widget/token is allowed.
+        if request.method == "OPTIONS" and path in _WIDGET_CORS_PATHS:
+            if not widget_origin_ok:
+                return JSONResponse(status_code=403, content={"ok": False, "error": "origin not allowed"})
+            response = JSONResponse(status_code=204, content={})
+        else:
+            response = await call_next(request)
+        if widget_origin_ok:
+            response.headers["Access-Control-Allow-Origin"] = req_origin
+            response.headers["Vary"] = "Origin"
+            if path in _WIDGET_CORS_PATHS:
+                response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+                response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+                response.headers["Access-Control-Max-Age"] = "600"
+        # /widget-frame is the only document that may be framed — and only by
+        # the allowed embedding sites (dynamic frame-ancestors, never *).
+        # X-Frame-Options is deliberately NOT set here; modern browsers honour
+        # the CSP frame-ancestors, and a static X-Frame-Options: DENY would
+        # break the legitimate embed.
+        if path == "/widget-frame":
+            # Use the dynamic frame-ancestors CSP (never '*'); set it first so
+            # the generic loop below does not overwrite it with the global one.
+            response.headers["Content-Security-Policy"] = _widget_frame_csp(allowed_origins)
+            for header, value in _SECURITY_HEADERS.items():
+                if header in ("X-Frame-Options", "Content-Security-Policy"):
+                    continue  # allow framing via the dynamic CSP above
+                if header not in response.headers:
+                    response.headers[header] = value
+        else:  # /widget.js + /api/widget/* are not frame targets; keep DENY.
+            for header, value in _SECURITY_HEADERS.items():
+                if header not in response.headers:
+                    response.headers[header] = value
+        return response
+
     response = await call_next(request)
     for header, value in _SECURITY_HEADERS.items():
         if header not in response.headers:
@@ -953,6 +1022,252 @@ async def ws_voice(websocket: WebSocket) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Public Website AI Voice Widget
+# ---------------------------------------------------------------------------
+@app.get("/widget-frame", response_model=None, include_in_schema=False)
+async def widget_frame() -> FileResponse:
+    """Serve the sandboxed iframe UI for the public embedded widget.
+
+    Public (no admin session). The security-header middleware sets a dynamic
+    ``Content-Security-Policy: frame-ancestors`` here so the document may only
+    be framed by origins in ``WIDGET_ALLOWED_ORIGINS`` — and keeps
+    ``X-Frame-Options: DENY`` on every other admin page.
+    """
+    return FileResponse(_STATIC_DIR / "widget-frame.html")
+
+
+@app.get("/widget.js", response_model=None, include_in_schema=False)
+async def widget_js() -> FileResponse:
+    """Serve the 1-line public embed script that injects the floating button.
+
+    Public, static, and cacheable. It reads its (secret-free) config from
+    ``GET /api/widget/config`` and opens the sandboxed ``/widget-frame``.
+    """
+    return FileResponse(_STATIC_DIR / "widget.js", media_type="application/javascript")
+
+
+class WidgetTokenRequest(BaseModel):
+    """Strict request schema for the public widget token endpoint."""
+
+    turnstile_token: str | None = Field(default=None, max_length=512)
+    niche: str | None = Field(default=None, max_length=64)
+    language: str | None = Field(default=None, max_length=16)
+
+
+@app.post("/api/widget/token", include_in_schema=False)
+async def api_widget_token(req: WidgetTokenRequest, request: Request) -> JSONResponse:
+    """Mint a single-use, HMAC-signed public widget call token.
+
+    Public on purpose (the embedding site has no admin session) but gated by:
+
+      1. strict ``Origin`` match against ``WIDGET_ALLOWED_ORIGINS`` (never ``*``);
+      2. per-IP session quota (3/hour, 10/day) -> 429;
+      3. optional Cloudflare Turnstile verification;
+      4. a global active-call concurrency cap -> 503 when busy.
+
+    Returns ``{"token", "max_seconds", "ws_url"}`` for the widget UI.
+    """
+    s = get_settings()
+    allowed = widget.widget_allowed_origins()
+    origin = widget.normalize_origin(request.headers.get("origin"))
+    if not allowed:
+        # Fail-closed: with no configured origins the public widget is off.
+        return JSONResponse(status_code=403, content={"ok": False, "error": "widget not configured"})
+    if not origin or not widget.origin_is_allowed(origin, allowed):
+        logger.warning("Widget token rejected: disallowed Origin '{}'", request.headers.get("origin"))
+        return JSONResponse(status_code=403, content={"ok": False, "error": "origin not allowed"})
+
+    client_ip = _client_ip(request)
+
+    # Global concurrency cap for *live* public widget calls. Soft check here
+    # (503 when full); the binding gate happens again at websocket start so a
+    # token can only be opened while a line is actually free.
+    if not security.widget_can_accept_live_session():
+        logger.warning("Widget token rejected: all lines busy ({} live)", security.widget_live_session_count())
+        return JSONResponse(
+            status_code=503, content={"ok": False, "error": "All AI lines busy, please try again in a minute"}
+        )
+
+    # Optional Cloudflare Turnstile (server-side verification).
+    if s.widget_turnstile_enabled:
+        good, detail = security.verify_turnstile(
+            req.turnstile_token or "", client_ip=client_ip, secret=s.turnstile_secret_key
+        )
+        if not good:
+            return JSONResponse(status_code=400, content={"ok": False, "error": detail})
+
+    # Per-IP quota (hourly + daily), recorded only on the successful path.
+    ok, reason = security.widget_record_session(client_ip)
+    if not ok:
+        logger.warning("Widget token rate-limited ip={} reason={}", client_ip, reason)
+        return JSONResponse(
+            status_code=429,
+            content={"ok": False, "error": "Too many AI calls from this network. Please try again later."},
+        )
+
+    max_seconds = min(int(s.widget_max_seconds or 90), 90)
+    token = widget.issue_widget_token(client_ip=client_ip, origin=origin)
+
+    # The ws_url is built from the request host so the widget UI connects back
+    # to this same deployment (secure wss when the request arrived over TLS).
+    host = (request.headers.get("host") or "").strip().rstrip("/")
+    secure = _request_is_http_secure(request)
+    ws_url = widget.build_widget_ws_url(host, secure=secure, token=token)
+
+    payload = widget.widget_token_response_payload(
+        token, ws_url=ws_url, max_seconds=max_seconds
+    )
+    payload["niche"] = (req.niche or DEFAULT_NICHE_ID)
+    payload["language"] = (req.language or DEFAULT_LANGUAGE)
+    return JSONResponse(content=payload)
+
+
+@app.get("/api/widget/config", include_in_schema=False)
+async def api_widget_config() -> dict[str, Any]:
+    """Public, secret-free widget configuration for the embed UI."""
+    return widget.widget_config_public()
+
+
+@app.get("/api/widget/status", include_in_schema=False)
+async def api_widget_status(request: Request) -> dict[str, Any]:
+    """Auth-protected widget status for the dashboard Integrations card."""
+    _require_session(request)
+    return widget.widget_config_admin()
+
+
+@app.websocket("/ws/widget-voice")
+async def ws_widget_voice(websocket: WebSocket) -> None:
+    """Dedicated public voice websocket for the embedded widget.
+
+    Distinct from ``/ws/voice`` (admin dashboard) in three ways:
+
+      * authenticates a *single-use signed token* (query param) instead of the
+        admin session cookie — and consumes it atomically so it cannot replay;
+      * enforces a strict server-side call cap (``WIDGET_MAX_SECONDS``, ≤90s):
+        a gentle wrap-up a few seconds before, then a clean teardown at the cap
+        so no extra API billing occurs;
+      * tags captured leads with ``source="website_widget"`` so they land in the
+        Leads CRM with the WhatsApp button.
+
+    On any token/origin rejection the socket is accepted then closed with
+    close code ``1008`` (policy violation) before any pipeline is started.
+    """
+    allowed = widget.widget_allowed_origins()
+    if not allowed:
+        await websocket.accept()
+        await _ws_reject_close(websocket, "widget not configured")
+        return
+
+    token = (websocket.query_params.get("token") or "").strip()
+    client_ip = widget.client_ip_from_headers(websocket.headers)
+    ws_origin = widget.normalize_origin(websocket.headers.get("origin"))
+
+    origin_ok, origin_reason = widget.widget_ws_origin_ok(websocket)
+    tok_ok, tok_reason = widget.validate_widget_token(
+        token, client_ip=client_ip, ws_origin=ws_origin
+    )
+
+    await websocket.accept()
+    if not origin_ok:
+        logger.warning("Rejected /ws/widget-voice: {}", origin_reason)
+        await _ws_reject_close(websocket, origin_reason)
+        return
+    if not tok_ok:
+        logger.warning("Rejected /ws/widget-voice token: {} ip={}", tok_reason, client_ip)
+        await _ws_reject_close(websocket, f"invalid widget token ({tok_reason})")
+        return
+
+    # Binding concurrency gate: a live line is required to open the pipeline.
+    # The single-use token has already been consumed, so only its original
+    # holder can reach here.
+    if not security.widget_acquire_session():
+        logger.warning("Widget WS rejected: all AI lines busy ({} live)", security.widget_live_session_count())
+        await _ws_reject_close(websocket, "all AI lines busy, try again in a minute")
+        return
+
+    s = get_settings()
+    missing = []
+    if not s.sarvam_configured:
+        missing.append("SARVAM_API_KEY")
+    if not s.llm_key_available:
+        missing.append("GEMINI_API_KEY" if s.llm_provider == "gemini" else "OPENAI_API_KEY")
+    if missing:
+        security.widget_release_session()
+        await websocket.send_json(
+            {"type": "error", "message": "AI is not configured. " + ", ".join(missing), "missing": missing}
+        )
+        await websocket.close()
+        return
+
+    # Resolve session params with safe defaults (the widget passes these as
+    # query params from the embed script attributes).
+    raw_niche = (websocket.query_params.get("niche") or "").strip() or None
+    raw_language = (websocket.query_params.get("language") or "").strip() or None
+    raw_business = (websocket.query_params.get("business_name") or "").strip() or None
+    try:
+        niche = get_niche(raw_niche)
+        resolved_language = normalize_language(raw_language)
+    except ValueError as exc:
+        security.widget_release_session()
+        await websocket.send_json({"type": "error", "message": str(exc)})
+        await websocket.close()
+        return
+    resolved_niche = niche["id"]
+    resolved_business = resolve_business_name(resolved_niche, raw_business)
+
+    cap_sec = min(int(s.widget_max_seconds or 90), 90)
+    logger.info(
+        "Public widget voice call started niche={} language={} business='{}' cap={}s ip={}",
+        resolved_niche, resolved_language, resolved_business, cap_sec, client_ip,
+    )
+
+    call_id: str | None = None
+    try:
+        call_id = db.create_call(
+            channel="voice",
+            niche=resolved_niche,
+            business_name=resolved_business,
+            language=resolved_language,
+            speaker=None,
+            status="active",
+        )
+    except Exception:
+        logger.exception("Failed creating widget call row in SQLite")
+
+    call_status = "completed"
+    runner = None
+    try:
+        runner = await start_voice_session(
+            websocket,
+            niche_id=resolved_niche,
+            business_name=resolved_business,
+            language=resolved_language,
+            call_id=call_id,
+            lead_source=widget.LEAD_SOURCE_WIDGET,
+            max_session_seconds=cap_sec,
+        )
+        await runner.run()
+    except WebSocketException:
+        raise
+    except Exception:
+        call_status = "error"
+        logger.exception("Widget voice session error")
+    finally:
+        if runner is not None:
+            await stop_voice_session(runner)
+        if call_id:
+            try:
+                db.complete_call(call_id, status=call_status)
+            except Exception:
+                logger.exception("Failed finalizing widget call row {}", call_id)
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+        security.widget_release_session()
+
+
+# ---------------------------------------------------------------------------
 # SaaS Dashboard, Calls, Leads, Settings & Webhook REST APIs
 # ---------------------------------------------------------------------------
 class LeadStatusUpdateRequest(BaseModel):
@@ -992,6 +1307,7 @@ _LEAD_CSV_COLUMNS: tuple[str, ...] = (
     "requirement",
     "preferred_slot",
     "notes",
+    "source",
     "lead_status",
     "webhook_status",
     "webhook_http_code",
@@ -1053,6 +1369,7 @@ async def api_list_leads(
     request: Request,
     niche: str | None = Query(default=None),
     webhook_status: str | None = Query(default=None),
+    source: str | None = Query(default=None),
     search: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
 ) -> list[dict[str, Any]]:
@@ -1061,6 +1378,7 @@ async def api_list_leads(
     return db.list_leads(
         niche=niche,
         webhook_status=webhook_status,
+        source=source,
         search=search,
         limit=limit,
     )
