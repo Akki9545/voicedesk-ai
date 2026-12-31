@@ -26,24 +26,178 @@ dashboard APIs, or the Sarvam inbound webhook.
 
 from __future__ import annotations
 
+import re
 from typing import Any
+from urllib.parse import urlencode, urlparse
 
 from starlette.websockets import WebSocket
 
-from app import security
+from app import db, security
 from app.config import get_settings
 
 WIDGET_TOKEN_TTL_SEC = security.WIDGET_TOKEN_TTL_SEC
 LEAD_SOURCE_WIDGET = "website_widget"
 LEAD_SOURCE_WIDGET_CHAT = "website_widget_chat"
 
+# Strict patterns to prevent CSP header injection, CSS injection, and malformed slugs.
+_UNSAFE_ORIGIN_CHARS_RE = re.compile(r"[\s;\"'<>`\\*\x00-\x1f\x7f]")
+_HOSTNAME_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+_CLIENT_SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_LOCAL_DEV_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1"})
+
+
+# ---------------------------------------------------------------------------
+# Strict origin, color, and slug sanitizers
+# ---------------------------------------------------------------------------
+def normalize_slug(raw: str | None) -> str:
+    """Validate and normalize a client slug (lowercase alphanumeric + hyphens)."""
+    val = (raw or "").strip().lower()
+    if not val or len(val) > 64 or not _CLIENT_SLUG_RE.match(val):
+        raise ValueError(
+            "Invalid slug: use lowercase letters, numbers, and hyphens only (1-64 chars, no leading/trailing hyphens)."
+        )
+    return val
+
+
+def slugify_business_name(business_name: str, *, max_len: int = 58) -> str:
+    """Derive a clean slug base from ``business_name``."""
+    cleaned = re.sub(r"[^a-z0-9]+", "-", (business_name or "").strip().lower()).strip("-")
+    if not cleaned:
+        cleaned = "client"
+    return cleaned[:max_len].rstrip("-") or "client"
+
+
+def generate_unique_slug(business_name: str) -> str:
+    """Generate a slug from ``business_name`` that is not yet in ``clients``."""
+    base = slugify_business_name(business_name)
+    if not db.client_slug_exists(base):
+        return base
+    for suffix in range(2, 1000):
+        candidate = f"{base[:max(1, 63 - len(str(suffix)))]}-{suffix}"
+        if not db.client_slug_exists(candidate):
+            return candidate
+    raise ValueError("Could not generate a unique client slug")
+
+
+def sanitize_brand_color(raw: str | None, *, default: str = "#6366f1") -> str:
+    """Validate a CSS hex color (``#rgb`` or ``#rrggbb``) and normalize to ``#rrggbb``."""
+    val = (raw or "").strip()
+    if not val:
+        return default
+    if not _HEX_COLOR_RE.match(val):
+        raise ValueError("brand_color must be a valid hex color like #6366f1 or #fff")
+    val = val.lower()
+    if len(val) == 4:
+        val = f"#{val[1]*2}{val[2]*2}{val[3]*2}"
+    return val
+
+
+def sanitize_origin(raw: str | None) -> str:
+    """Normalize and strictly validate a website URL or origin to ``scheme://host[:port]``.
+
+    Allows only ``https://`` origins, or ``http://localhost[:port]`` /
+    ``http://127.0.0.1[:port]`` for local dev. Rejects spaces, semicolons,
+    quotes, newlines, wildcards (``*``), control characters, userinfo, and
+    malformed hosts to prevent CSP header injection.
+    """
+    if raw is None:
+        raise ValueError("Origin cannot be empty")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError("Origin contains disallowed control or newline characters")
+    val = raw.strip(" \t")
+    if not val:
+        raise ValueError("Origin cannot be empty")
+    if _UNSAFE_ORIGIN_CHARS_RE.search(val):
+        raise ValueError("Origin contains disallowed characters (spaces, ;, quotes, newlines, or *)")
+
+    parsed = urlparse(val)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in {"https", "http"}:
+        raise ValueError("Origin must use https:// (or http://localhost / http://127.0.0.1 for local dev)")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("Origin must not contain credentials")
+
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Origin contains an invalid port") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError("Origin port must be between 1 and 65535")
+
+    host = (parsed.hostname or "").lower()
+    if not host or len(host) > 253:
+        raise ValueError("Origin is missing a valid hostname")
+    labels = host.split(".")
+    if not all(_HOSTNAME_LABEL_RE.match(lbl) for lbl in labels):
+        raise ValueError("Origin hostname is invalid")
+    if scheme == "http" and host not in _LOCAL_DEV_HTTP_HOSTS:
+        raise ValueError("Only https:// origins are allowed (except http://localhost and http://127.0.0.1)")
+
+    if port is None or (scheme == "https" and port == 443) or (scheme == "http" and port == 80):
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
+
+
+def sanitize_allowed_origins(raw: str | None) -> str:
+    """Validate and normalize a comma-separated string of origins."""
+    if raw is None:
+        return ""
+    if any(ch in raw for ch in ("\r", "\n", ";", '"', "'", "*", "<", ">", "`", "\\")):
+        raise ValueError("allowed_origins contains disallowed characters (;, quotes, newlines, or *)")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError("allowed_origins contains disallowed control characters")
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in raw.split(","):
+        cleaned = part.strip(" \t")
+        if not cleaned:
+            continue
+        norm = sanitize_origin(cleaned)
+        if norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    return ",".join(out)
+
+
+def safe_origin_list(raw: str | None) -> list[str]:
+    """Best-effort strict parse of stored ``allowed_origins`` (drops any invalid entry)."""
+    if not raw:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in raw.split(","):
+        try:
+            norm = sanitize_origin(part)
+        except ValueError:
+            continue
+        if norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    return out
+
 
 # ---------------------------------------------------------------------------
 # Origins
 # ---------------------------------------------------------------------------
+def env_widget_allowed_origins() -> set[str]:
+    """Normalized origins from ``WIDGET_ALLOWED_ORIGINS`` env var (never ``*``)."""
+    return {
+        clean
+        for o in get_settings().widget_allowed_origin_set()
+        if (clean := normalize_origin(o)) and clean != "*" and not _UNSAFE_ORIGIN_CHARS_RE.search(clean)
+    }
+
+
 def widget_allowed_origins() -> set[str]:
-    """Normalized allowed embedding-site origins (never contains ``*``)."""
-    return get_settings().widget_allowed_origin_set()
+    """Combined dynamic allowlist: ``WIDGET_ALLOWED_ORIGINS`` + active DB clients."""
+    combined = env_widget_allowed_origins()
+    for raw in db.get_active_client_origins():
+        try:
+            combined.add(sanitize_origin(raw))
+        except ValueError:
+            continue
+    return combined
 
 
 def normalize_origin(raw: str | None) -> str:
@@ -186,13 +340,18 @@ def issue_widget_token(
     *,
     client_ip: str,
     origin: str,
+    client_id: str | None = None,
 ) -> str:
-    """Mint a single-use, HMAC-signed widget call token bound to (ip, origin).
+    """Mint a single-use, HMAC-signed widget call token bound to (ip, origin[, client_id]).
 
     Valid for :data:`WIDGET_TOKEN_TTL_SEC` seconds; replay is prevented by
     the in-memory consumption registry in ``app.security``.
     """
-    return security.widget_issue_token(client_ip, normalize_origin(origin))
+    return security.widget_issue_token(
+        client_ip,
+        normalize_origin(origin),
+        client_id=client_id,
+    )
 
 
 def validate_widget_token(
@@ -201,6 +360,7 @@ def validate_widget_token(
     client_ip: str,
     ws_origin: str | None = None,
     is_self_origin: bool = False,
+    allowed_origins: set[str] | None = None,
 ) -> tuple[bool, str]:
     """Verify + atomically consume one widget token.
 
@@ -213,7 +373,12 @@ def validate_widget_token(
     if not ok:
         return False, reason
     tok_origin = security.widget_token_origin(token)
-    return _token_origin_binding_check(tok_origin, ws_origin, is_self_origin=is_self_origin)
+    return _token_origin_binding_check(
+        tok_origin,
+        ws_origin,
+        is_self_origin=is_self_origin,
+        allowed_origins=allowed_origins,
+    )
 
 
 def widget_token_response_payload(
@@ -256,6 +421,40 @@ def widget_config_public() -> dict[str, Any]:
     }
 
 
+def widget_config_public_for_client(client: dict[str, Any]) -> dict[str, Any]:
+    """Safe, secret-free public widget config for a specific active client."""
+    s = get_settings()
+    max_seconds = min(max(1, int(client.get("max_seconds") or 60)), 90)
+    return {
+        "enabled": bool(client.get("is_active")),
+        "client": client["slug"],
+        "business_name": client["business_name"],
+        "niche": client["niche"],
+        "brand_color": client["brand_color"],
+        "default_language": client["default_language"],
+        "mode": client["mode"],
+        "max_seconds": max_seconds,
+        "wrap_up_seconds": max(5, max_seconds - 12),
+        "max_concurrent": int(s.widget_max_concurrent or 3),
+        "token_ttl_seconds": WIDGET_TOKEN_TTL_SEC,
+        "turnstile_required": s.widget_turnstile_enabled,
+        "turnstile_site_key": s.turnstile_site_key or "",
+    }
+
+
+def widget_client_embed_config(client: dict[str, Any]) -> dict[str, Any]:
+    """Safe client payload injected into ``/widget.js?client=<slug>`` and ``/widget-frame``."""
+    return {
+        "slug": client["slug"],
+        "business_name": client["business_name"],
+        "niche": client["niche"],
+        "brand_color": client["brand_color"],
+        "mode": client["mode"],
+        "default_language": client["default_language"],
+        "max_seconds": min(max(1, int(client.get("max_seconds") or 60)), 90),
+    }
+
+
 def widget_config_admin() -> dict[str, Any]:
     """Auth-protected widget status for the dashboard Integrations card."""
     cfg = widget_config_public()
@@ -279,6 +478,11 @@ def build_embed_snippet(server_origin: str, *, niche: str = "skin_hair", accent:
     return f'<script src="{server_origin}/widget.js"{attr_str} data-title="Talk to AI Receptionist"></script>'
 
 
+def build_client_embed_snippet(server_origin: str, slug: str) -> str:
+    """The 1-line universal embed snippet for a registered client."""
+    return f'<script src="{server_origin}/widget.js?client={slug}"></script>'
+
+
 # ---------------------------------------------------------------------------
 # Websocket handshake helpers
 # ---------------------------------------------------------------------------
@@ -299,24 +503,32 @@ def ws_server_origin(websocket: WebSocket) -> str:
     return f"{scheme}://{host}"
 
 
-def widget_ws_origin_ok(websocket: WebSocket) -> tuple[bool, str]:
+def widget_ws_origin_ok(
+    websocket: WebSocket,
+    *,
+    allowed_origins: set[str] | None = None,
+    allow_self_parent: bool = False,
+) -> tuple[bool, str]:
     """Validate the WS ``Origin`` (and optional ``parent_origin``) for /ws/widget-voice.
 
     A legitimate handshake comes from either:
       * our own ``/widget-frame`` document (``origin`` in
         :func:`request_self_origins`), or
-      * a site listed in ``WIDGET_ALLOWED_ORIGINS`` (frameless design where the
-        host page itself opens the socket).
+      * a site listed in ``allowed_origins`` (defaulting to the dynamic global
+        allowlist of ``WIDGET_ALLOWED_ORIGINS`` + active clients).
 
-    When the client explicitly passes ``parent_origin`` / ``origin`` in the
-    query string, it must match ``WIDGET_ALLOWED_ORIGINS``.
+    When ``allow_self_parent=True`` (client mode), ``parent_origin`` may also
+    match this server's own origin so ``/demo/<slug>`` always works.
     """
-    allowed = widget_allowed_origins()
+    allowed = widget_allowed_origins() if allowed_origins is None else allowed_origins
+    self_origins = request_self_origins(websocket.headers, url_scheme=websocket.url.scheme)
+    parent_allowed = allowed | self_origins if allow_self_parent else allowed
+
     parent_origin = normalize_origin(
         websocket.query_params.get("parent_origin")
         or websocket.query_params.get("origin")
     )
-    if parent_origin and not origin_is_allowed(parent_origin, allowed):
+    if parent_origin and not origin_is_allowed(parent_origin, parent_allowed):
         return False, "parent origin not allowed"
 
     origin = normalize_origin(websocket.headers.get("origin"))
@@ -326,7 +538,7 @@ def widget_ws_origin_ok(websocket: WebSocket) -> tuple[bool, str]:
         return True, ""
     if origin_is_allowed(origin, allowed):
         return True, ""
-    if origin_in_set(origin, request_self_origins(websocket.headers, url_scheme=websocket.url.scheme)):
+    if origin_in_set(origin, self_origins):
         return True, ""
     return False, "disallowed origin"
 
@@ -336,6 +548,7 @@ def _token_origin_binding_check(
     ws_origin: str | None,
     *,
     is_self_origin: bool = False,
+    allowed_origins: set[str] | None = None,
 ) -> tuple[bool, str]:
     """Enforce the token's origin binding *only* when the WS came from an
     allowed embedding origin (frameless design). For same-origin frame
@@ -349,7 +562,7 @@ def _token_origin_binding_check(
     ws_origin = normalize_origin(ws_origin)
     if not ws_origin:
         return True, ""
-    allowed = widget_allowed_origins()
+    allowed = widget_allowed_origins() if allowed_origins is None else allowed_origins
     if origin_is_allowed(ws_origin, allowed):
         # Frameless: the socket opened by the embedding page must match the
         # origin the token was issued for.
@@ -361,7 +574,14 @@ def _token_origin_binding_check(
     return True, ""
 
 
-def build_widget_ws_url(host: str, *, secure: bool, token: str, slot: str | None = None) -> str:
+def build_widget_ws_url(
+    host: str,
+    *,
+    secure: bool,
+    token: str,
+    slot: str | None = None,
+    client_id: str | None = None,
+) -> str:
     """Build the wss/ws widget-voice URL the UI should connect to.
 
     ``slot`` is the concurrency slot reserved for this token; it is carried in
@@ -369,29 +589,42 @@ def build_widget_ws_url(host: str, *, secure: bool, token: str, slot: str | None
     without racing another concurrent caller for the last line.
     """
     scheme = "wss" if secure else "ws"
-    params = f"token={token}"
+    params: list[tuple[str, str]] = [("token", token)]
     if slot:
-        params += f"&slot={slot}"
-    return f"{scheme}://{host}/ws/widget-voice?{params}"
+        params.append(("slot", slot))
+    if client_id:
+        params.append(("client", client_id))
+    return f"{scheme}://{host}/ws/widget-voice?{urlencode(params)}"
 
 
 __all__ = [
     "LEAD_SOURCE_WIDGET",
     "LEAD_SOURCE_WIDGET_CHAT",
     "WIDGET_TOKEN_TTL_SEC",
+    "build_client_embed_snippet",
     "build_embed_snippet",
     "build_widget_ws_url",
     "client_ip_from_headers",
+    "env_widget_allowed_origins",
+    "generate_unique_slug",
     "issue_widget_token",
     "normalize_origin",
+    "normalize_slug",
     "origin_in_set",
     "origin_is_allowed",
     "request_self_origins",
+    "safe_origin_list",
+    "sanitize_allowed_origins",
+    "sanitize_brand_color",
+    "sanitize_origin",
+    "slugify_business_name",
     "validate_widget_token",
     "widget_allowed_origins",
+    "widget_client_embed_config",
     "widget_public_root",
     "widget_config_admin",
     "widget_config_public",
+    "widget_config_public_for_client",
     "widget_token_response_payload",
     "widget_ws_origin_ok",
     "ws_server_origin",

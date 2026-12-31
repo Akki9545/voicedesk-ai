@@ -25,14 +25,37 @@
     document.querySelector('script[src*="/widget.js"]');
   if (!script) return;
 
+  // ---- Optional server-injected client config (?client=<slug>) ------------
+  const WIDGET_CLIENT_CONFIG = "__WIDGET_CLIENT_CONFIG__";
+  const CLIENT =
+    WIDGET_CLIENT_CONFIG && typeof WIDGET_CLIENT_CONFIG === 'object'
+      ? WIDGET_CLIENT_CONFIG
+      : null;
+
   // ---- Read embed attributes (all optional, safe defaults) ---------------
   const ATTR = (name) => (script.getAttribute(name) || '').trim();
   const cfg = {
-    title: ATTR('data-title') || 'Talk to AI Receptionist',
-    niche: ATTR('data-niche') || '',
-    accent: ATTR('data-accent') || '#4f46e5',
-    language: ATTR('data-language') || '',
-    business: ATTR('data-business') || '',
+    title:
+      ATTR('data-title') ||
+      (CLIENT && CLIENT.business_name
+        ? 'Talk to ' + CLIENT.business_name
+        : 'Talk to AI Receptionist'),
+    niche: ATTR('data-niche') || (CLIENT && CLIENT.niche) || '',
+    accent:
+      ATTR('data-accent') ||
+      (CLIENT && CLIENT.brand_color) ||
+      '#4f46e5',
+    language:
+      ATTR('data-language') ||
+      (CLIENT && CLIENT.default_language) ||
+      '',
+    business:
+      ATTR('data-business') ||
+      (CLIENT && CLIENT.business_name) ||
+      '',
+    mode: (CLIENT && CLIENT.mode) || 'both',
+    max_seconds: CLIENT && CLIENT.max_seconds ? CLIENT.max_seconds : null,
+    client: (CLIENT && CLIENT.slug) || '',
   };
 
   // ---- Resolve the public origin of the VoiceDesk *server* ---------------
@@ -70,9 +93,13 @@
 
   const root = resolveRoot();
   const frameParams = new URLSearchParams();
-  if (cfg.niche) frameParams.set('niche', cfg.niche);
-  if (cfg.business) frameParams.set('business', cfg.business);
-  if (cfg.language) frameParams.set('language', cfg.language);
+  if (cfg.client) {
+    frameParams.set('client', cfg.client);
+  } else {
+    if (cfg.niche) frameParams.set('niche', cfg.niche);
+    if (cfg.business) frameParams.set('business', cfg.business);
+    if (cfg.language) frameParams.set('language', cfg.language);
+  }
   if (location.origin && location.origin !== 'null') {
     frameParams.set('parent_origin', location.origin);
   }

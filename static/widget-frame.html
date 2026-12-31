@@ -568,9 +568,29 @@
     'use strict';
 
     const qs = new URLSearchParams(location.search);
-    const NICHE = (qs.get('niche') || '').trim();
-    const BUSINESS = (qs.get('business') || '').trim();
-    const DEFAULT_LANG = (qs.get('language') || qs.get('lang') || 'hi-IN').trim();
+    const CLIENT_DATA_RAW = "__WIDGET_CLIENT_DATA__";
+    const CLIENT_DATA =
+      CLIENT_DATA_RAW && typeof CLIENT_DATA_RAW === 'object'
+        ? CLIENT_DATA_RAW
+        : null;
+    const CLIENT_SLUG = (
+      qs.get('client') ||
+      qs.get('client_id') ||
+      (CLIENT_DATA && CLIENT_DATA.slug) ||
+      ''
+    ).trim().toLowerCase();
+    const CLIENT_MODE =
+      CLIENT_DATA && ['both', 'voice', 'chat'].includes(CLIENT_DATA.mode)
+        ? CLIENT_DATA.mode
+        : 'both';
+    const NICHE = ((CLIENT_DATA && CLIENT_DATA.niche) || qs.get('niche') || '').trim();
+    const BUSINESS = ((CLIENT_DATA && CLIENT_DATA.business_name) || qs.get('business') || '').trim();
+    const DEFAULT_LANG = (
+      (CLIENT_DATA && CLIENT_DATA.default_language) ||
+      qs.get('language') ||
+      qs.get('lang') ||
+      'hi-IN'
+    ).trim();
     const PARENT_ORIGIN = (() => {
       const explicit = (qs.get('parent_origin') || qs.get('origin') || '').trim().replace(/\/+$/, '');
       if (explicit) return explicit;
@@ -589,6 +609,7 @@
       root: $('wfRoot'),
       title: $('wfTitle'), sub: $('wfSub'), avatar: $('wfAvatar'),
       closeBtn: $('closeWidgetBtn'),
+      modeTabs: document.querySelector('.mode-tabs'),
       tabVoice: $('tabVoice'), tabChat: $('tabChat'),
       voicePanel: $('voicePanel'), chatPanel: $('chatPanel'),
       chatMessages: $('chatMessages'), chatEmpty: $('chatEmpty'),
@@ -926,11 +947,19 @@
     // ---------- Public config ----------
     async function loadConfig() {
       try {
-        const r = await fetch('/api/widget/config', { credentials: 'omit' });
+        const cfgUrl = CLIENT_SLUG
+          ? `/api/widget/config?client=${encodeURIComponent(CLIENT_SLUG)}`
+          : '/api/widget/config';
+        const r = await fetch(cfgUrl, { credentials: 'omit' });
         if (!r.ok) throw new Error(String(r.status));
         const c = await r.json();
         Object.assign(config, c);
-        applyMaxSeconds(config.max_seconds);
+        if (c.business_name) config.business = c.business_name;
+        if (c.brand_color && /^#[0-9a-fA-F]{3,6}$/.test(c.brand_color)) {
+          document.documentElement.style.setProperty('--accent', c.brand_color);
+        }
+        applyHeader();
+        if (c.mode === 'chat' || c.mode === 'voice') applyClientMode(c.mode);
         if (config.turnstile_required && config.turnstile_site_key) {
           renderTurnstile();
         }
@@ -1337,6 +1366,7 @@
         turnstile_token: usedTurnstileToken,
         language: el.lang.value,
       };
+      if (CLIENT_SLUG) tokenPayload.client = CLIENT_SLUG;
       if (NICHE) tokenPayload.niche = NICHE;
       if (PARENT_ORIGIN) tokenPayload.parent_origin = PARENT_ORIGIN;
 
@@ -1473,13 +1503,16 @@
       if (wsUrl) {
         const u = new URL(wsUrl);
         if (!u.searchParams.get('language')) u.searchParams.set('language', el.lang.value);
+        if (CLIENT_SLUG && !u.searchParams.get('client')) u.searchParams.set('client', CLIENT_SLUG);
         if (NICHE && !u.searchParams.get('niche')) u.searchParams.set('niche', NICHE);
         if (PARENT_ORIGIN && !u.searchParams.get('parent_origin')) u.searchParams.set('parent_origin', PARENT_ORIGIN);
         wsUrl = u.toString();
       } else {
         const proto = location.protocol === 'https:' ? 'wss' : 'ws';
         wsUrl = `${proto}://${location.host}/ws/widget-voice?token=${encodeURIComponent(tokenResp.token)}`
-          + `&language=${encodeURIComponent(el.lang.value)}${NICHE ? `&niche=${encodeURIComponent(NICHE)}` : ''}`
+          + `&language=${encodeURIComponent(el.lang.value)}`
+          + `${CLIENT_SLUG ? `&client=${encodeURIComponent(CLIENT_SLUG)}` : ''}`
+          + `${NICHE ? `&niche=${encodeURIComponent(NICHE)}` : ''}`
           + `${PARENT_ORIGIN ? `&parent_origin=${encodeURIComponent(PARENT_ORIGIN)}` : ''}`;
       }
 
@@ -1585,9 +1618,36 @@
     }
 
     let activeMode = 'voice';
+    let allowedMode = CLIENT_MODE;
     let chatSessionToken = null;
     let chatBusy = false;
     let chatGeneration = 0;
+
+    function applyClientMode(mode) {
+      const m = ['both', 'voice', 'chat'].includes(mode) ? mode : 'both';
+      allowedMode = m;
+      if (m === 'chat') {
+        el.tabVoice.hidden = true;
+        el.tabVoice.style.display = 'none';
+        el.tabChat.hidden = false;
+        el.tabChat.style.display = '';
+        if (el.modeTabs) el.modeTabs.style.display = 'none';
+        switchMode('chat');
+      } else if (m === 'voice') {
+        el.tabChat.hidden = true;
+        el.tabChat.style.display = 'none';
+        el.tabVoice.hidden = false;
+        el.tabVoice.style.display = '';
+        if (el.modeTabs) el.modeTabs.style.display = 'none';
+        switchMode('voice');
+      } else {
+        el.tabVoice.hidden = false;
+        el.tabVoice.style.display = '';
+        el.tabChat.hidden = false;
+        el.tabChat.style.display = '';
+        if (el.modeTabs) el.modeTabs.style.display = '';
+      }
+    }
 
     function scrollChatToBottom() {
       if (!el.chatMessages) return;
@@ -1778,6 +1838,7 @@
           message,
           language: el.lang.value,
         };
+        if (CLIENT_SLUG) payload.client = CLIENT_SLUG;
         if (NICHE) payload.niche = NICHE;
         if (PARENT_ORIGIN) payload.parent_origin = PARENT_ORIGIN;
         if (chatSessionToken) {
@@ -1871,6 +1932,7 @@
     el.tabChat.addEventListener('click', () => switchMode('chat'));
     [el.tabVoice, el.tabChat].forEach((tab) => {
       tab.addEventListener('keydown', (e) => {
+        if (allowedMode !== 'both') return;
         if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
           e.preventDefault();
           const next = activeMode === 'voice' ? 'chat' : 'voice';
@@ -1915,7 +1977,11 @@
       endCallOnClose({ silent: true });
     });
 
+    if (CLIENT_DATA && CLIENT_DATA.brand_color && /^#[0-9a-fA-F]{3,6}$/.test(CLIENT_DATA.brand_color)) {
+      document.documentElement.style.setProperty('--accent', CLIENT_DATA.brand_color);
+    }
     applyHeader();
+    if (CLIENT_MODE !== 'both') applyClientMode(CLIENT_MODE);
     syncChatControls();
     if (window.parent && window.parent !== window) {
       try { window.parent.postMessage({ type: 'voicedesk:ready' }, '*'); } catch (_) {}

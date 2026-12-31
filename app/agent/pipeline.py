@@ -163,6 +163,7 @@ def make_save_lead_tool(
     call_id: str | None = None,
     language: str = DEFAULT_LANGUAGE,
     source: str = "voice",
+    client_id: str | None = None,
     on_lead=None,
 ):
     """Create a session-scoped ``save_lead`` tool stamped with niche & business.
@@ -216,6 +217,7 @@ def make_save_lead_tool(
                 preferred_slot=preferred_slot,
                 notes=notes,
                 source=source,
+                client_id=client_id,
                 webhook_status="not_configured",
             )
             initial_status, _ = schedule_lead_webhook(lead_record)
@@ -345,6 +347,7 @@ def _build_llm(
     niche_id: str = DEFAULT_NICHE_ID,
     business_name: str | None = None,
     language: str = DEFAULT_LANGUAGE,
+    custom_system_prompt: str | None = None,
 ) -> GoogleLLMService | OpenAILLMService:
     s = get_settings()
     resolved_language = normalize_language(language)
@@ -352,6 +355,7 @@ def _build_llm(
         niche_id=niche_id,
         business_name=business_name,
         language=resolved_language,
+        custom_system_prompt=custom_system_prompt,
     )
     if s.llm_provider == "gemini":
         if not s.gemini_configured:
@@ -457,6 +461,7 @@ def build_voice_services(
     niche_id: str = DEFAULT_NICHE_ID,
     business_name: str | None = None,
     language: str = DEFAULT_LANGUAGE,
+    custom_system_prompt: str | None = None,
 ) -> tuple[SarvamRealtimeSTTService | DeepgramSTTService,
            GoogleLLMService | OpenAILLMService,
            SarvamTTSService]:
@@ -469,6 +474,7 @@ def build_voice_services(
             niche_id=niche_id,
             business_name=business_name,
             language=resolved_language,
+            custom_system_prompt=custom_system_prompt,
         ),
         _build_tts(
             speaker=tts_speaker,
@@ -549,6 +555,8 @@ async def start_voice_session(
     language: str | None = None,
     call_id: str | None = None,
     lead_source: str = "voice",
+    client_id: str | None = None,
+    custom_system_prompt: str | None = None,
     max_session_seconds: int | None = None,
     wrap_up_seconds: int | None = None,
     on_lead=None,
@@ -601,6 +609,7 @@ async def start_voice_session(
         niche_id=resolved_niche_id,
         business_name=resolved_business,
         language=resolved_language,
+        custom_system_prompt=custom_system_prompt,
     )
 
     logger.info(
@@ -635,6 +644,7 @@ async def start_voice_session(
         call_id=call_id,
         language=resolved_language,
         source=lead_source,
+        client_id=client_id,
         on_lead=_on_lead_push,
     )
     context = LLMContext(tools=[save_lead_tool])

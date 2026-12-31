@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import csv
 import hmac
+import html as _html
 import io
 import json
 import math
@@ -218,22 +219,66 @@ _SECURITY_HEADERS = {
 
 
 def _widget_frame_allowed_origins() -> list[str]:
-    """Parse ``WIDGET_ALLOWED_ORIGINS`` live from ``os.getenv``.
+    """Combine live ``WIDGET_ALLOWED_ORIGINS`` env var + cached active DB client origins.
 
     Splits on commas, strips whitespace and trailing slashes, ignores empty
-    entries (and bare ``*`` wildcards), and deduplicates while preserving
-    order.
+    entries, wildcards (``*``), or unsafe CSP characters, and deduplicates
+    while preserving order.
     """
     raw = os.getenv("WIDGET_ALLOWED_ORIGINS", "")
     origins: list[str] = []
     seen: set[str] = set()
     for part in raw.split(","):
         origin = part.strip().rstrip("/")
-        if not origin or origin == "*" or origin in seen:
+        if (
+            not origin
+            or origin == "*"
+            or any(ch in origin for ch in (" ", "\t", "\r", "\n", ";", '"', "'", "*"))
+            or origin in seen
+        ):
             continue
         seen.add(origin)
         origins.append(origin)
+    for db_raw in db.get_active_client_origins():
+        try:
+            origin = widget.sanitize_origin(db_raw)
+        except ValueError:
+            continue
+        if origin not in seen:
+            seen.add(origin)
+            origins.append(origin)
     return origins
+
+
+def _json_for_js(data: Any) -> str:
+    """Serialize data safely for inline JS / external script injection."""
+    return (
+        json.dumps(data, ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _shade_hex(hex_color: str, factor: float) -> str:
+    """Darken (``factor < 1``) or lighten (``factor > 1``) a normalized ``#rrggbb`` hex."""
+    clean = widget.sanitize_brand_color(hex_color, default="#6366f1")
+    r = int(clean[1:3], 16)
+    g = int(clean[3:5], 16)
+    b = int(clean[5:7], 16)
+    if factor >= 1.0:
+        t = min(1.0, factor - 1.0)
+        r = int(r + (255 - r) * t)
+        g = int(g + (255 - g) * t)
+        b = int(b + (255 - b) * t)
+    else:
+        t = max(0.0, factor)
+        r = int(r * t)
+        g = int(g * t)
+        b = int(b * t)
+    return f"#{max(0, min(255, r)):02x}{max(0, min(255, g)):02x}{max(0, min(255, b)):02x}"
 
 
 def _widget_frame_csp(allowed_origins: list[str] | set[str]) -> str:
@@ -636,6 +681,7 @@ async def _test_chat_gemini(
     niche_id: str = DEFAULT_NICHE_ID,
     business_name: str | None = None,
     language: str = DEFAULT_LANGUAGE,
+    custom_system_prompt: str | None = None,
 ) -> dict[str, Any]:
     """Call Gemini (text-only) with the dynamic system prompt + save_lead tool."""
     from google import genai
@@ -659,6 +705,7 @@ async def _test_chat_gemini(
             niche_id=resolved_niche,
             business_name=resolved_business,
             language=resolved_language,
+            custom_system_prompt=custom_system_prompt,
         ),
         tools=[types.Tool(function_declarations=[decl])],
         temperature=0.6,
@@ -1072,24 +1119,92 @@ def _widget_error(status_code: int, message: str) -> JSONResponse:
     )
 
 
+_WIDGET_JS_PLACEHOLDER = '"__WIDGET_SERVER_ORIGIN__"'
+_WIDGET_JS_CLIENT_PLACEHOLDER = '"__WIDGET_CLIENT_CONFIG__"'
+_WIDGET_FRAME_CLIENT_PLACEHOLDER = '"__WIDGET_CLIENT_DATA__"'
+
+
+def _lookup_active_client(raw_slug: str | None) -> dict[str, Any] | None:
+    """Return active client row for ``raw_slug``, or ``None`` if missing/paused."""
+    norm = (raw_slug or "").strip().lower()
+    if not norm:
+        return None
+    client = db.get_client(norm)
+    if client is None or not client.get("is_active"):
+        return None
+    return client
+
+
 @app.get("/widget-frame", response_model=None, include_in_schema=False)
-async def widget_frame() -> HTMLResponse:
+async def widget_frame(request: Request) -> HTMLResponse:
     """Serve the iframe UI for the public embedded widget.
 
-    Public (no admin session). Builds ``Content-Security-Policy`` with
-    unquoted ``frame-ancestors 'self' <origins>`` straight from
-    ``os.getenv("WIDGET_ALLOWED_ORIGINS")`` so the document may only be framed
-    by allowed origins — while ``X-Frame-Options: DENY`` stays on ``/``,
-    ``/login``, and all admin pages. Injects the configured
-    ``WIDGET_MAX_SECONDS`` duration so initial HTML never shows stale limits.
+    Public (no admin session). Supports optional ``?client=<slug>`` (or
+    ``client_id``) to serve a tenant-branded frame scoped strictly to that
+    client's ``allowed_origins`` + ``'self'``. Without ``?client=``, builds
+    ``frame-ancestors`` from ``WIDGET_ALLOWED_ORIGINS`` plus all active DB
+    clients' origins (100% backwards compatible).
     """
+    client_param = (
+        request.query_params.get("client")
+        or request.query_params.get("client_id")
+        or ""
+    ).strip().lower()
+    html = (_STATIC_DIR / "widget-frame.html").read_text(encoding="utf-8")
+
+    if client_param:
+        client = _lookup_active_client(client_param)
+        if client is None:
+            return HTMLResponse(
+                status_code=403,
+                content=(
+                    "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\">"
+                    "<title>Widget Unavailable</title></head>"
+                    "<body style=\"font-family:system-ui,sans-serif;display:grid;place-items:center;"
+                    "min-height:100vh;margin:0;background:#f8fafc;color:#475569;text-align:center;padding:24px;\">"
+                    "<div><h2 style=\"margin:0 0 8px;color:#0f172a;font-size:16px;\">Widget Paused or Unavailable</h2>"
+                    "<p style=\"margin:0;font-size:13px;\">This AI receptionist is currently paused or not found.</p>"
+                    "</div></body></html>"
+                ),
+                headers={
+                    "Content-Security-Policy": _widget_frame_csp([]),
+                    "Cache-Control": "no-store",
+                },
+            )
+        client_origins = widget.safe_origin_list(client.get("allowed_origins"))
+        csp = _widget_frame_csp(client_origins)
+        max_seconds = min(max(1, int(client.get("max_seconds") or 60)), 90)
+        timer_text = f"{max_seconds // 60:02d}:{max_seconds % 60:02d}"
+        brand_color = widget.sanitize_brand_color(client.get("brand_color"), default="#6366f1")
+        brand_mid = _shade_hex(brand_color, 1.12)
+        brand_dark = _shade_hex(brand_color, 0.78)
+        escaped_name = _html.escape(str(client["business_name"]))
+        client_data_js = _json_for_js(widget.widget_client_embed_config(client))
+        html = (
+            html.replace("--accent: #4f46e5;", f"--accent: {brand_color};", 1)
+            .replace("--accent-2: #6366f1;", f"--accent-2: {brand_mid};", 1)
+            .replace("--accent-3: #7c3aed;", f"--accent-3: {brand_dark};", 1)
+            .replace(
+                '<h1 class="wf-title" id="wfTitle">Talk to AI Receptionist</h1>',
+                f'<h1 class="wf-title" id="wfTitle">{escaped_name}</h1>',
+                1,
+            )
+            .replace("__WIDGET_MAX_SECONDS__", str(max_seconds))
+            .replace("__WIDGET_MAX_TIMER__", timer_text)
+            .replace(_WIDGET_FRAME_CLIENT_PLACEHOLDER, client_data_js, 1)
+        )
+        return HTMLResponse(
+            content=html,
+            headers={"Content-Security-Policy": csp, "Cache-Control": "no-store"},
+        )
+
     csp = _widget_frame_csp(_widget_frame_allowed_origins())
     max_seconds = min(int(get_settings().widget_max_seconds or 90), 90)
     timer_text = f"{max_seconds // 60:02d}:{max_seconds % 60:02d}"
-    html = (_STATIC_DIR / "widget-frame.html").read_text(encoding="utf-8")
     html = (
         html.replace("__WIDGET_MAX_SECONDS__", str(max_seconds))
         .replace("__WIDGET_MAX_TIMER__", timer_text)
+        .replace(_WIDGET_FRAME_CLIENT_PLACEHOLDER, "null", 1)
     )
     return HTMLResponse(
         content=html,
@@ -1097,34 +1212,53 @@ async def widget_frame() -> HTMLResponse:
     )
 
 
-_WIDGET_JS_PLACEHOLDER = '"__WIDGET_SERVER_ORIGIN__"'
-
-
 @app.get("/widget.js", response_model=None, include_in_schema=False)
 async def widget_js(request: Request) -> Response:
     """Serve the 1-line public embed script that injects the floating button.
 
-    Public. The static template at ``static/widget.js`` carries a quoted
-    ``"__WIDGET_SERVER_ORIGIN__"`` string-literal placeholder that is replaced
-    once per request with ``json.dumps(root)`` so the injected value is always
-    a single valid JavaScript string literal pointing back at *this* server
-    (never a hardcoded loopback address and never double-quoted). The origin
-    is resolved by :func:`app.widget.widget_public_root` from
-    ``PUBLIC_BASE_URL`` (if set) or the request's ``Host`` /
-    ``X-Forwarded-Proto`` / ``X-Forwarded-Host`` headers. It reads its
-    (secret-free) config from ``GET /api/widget/config`` and opens the
-    sandboxed ``/widget-frame``.
+    When ``?client=<slug>`` is passed:
+      - If missing or paused (``is_active == 0``), returns HTTP 200 with a
+        clean no-op JS comment so host websites never throw errors.
+      - Otherwise injects the client's safe public settings and points the
+        iframe at ``<base_url>/widget-frame?client=<slug>``.
+    Without ``?client=``, behaves identically to the legacy embed.
     """
+    client_param = (
+        request.query_params.get("client")
+        or request.query_params.get("client_id")
+        or ""
+    ).strip().lower()
+    client_js_literal = "null"
+    headers: dict[str, str] = {}
+
+    if client_param:
+        client = _lookup_active_client(client_param)
+        if client is None:
+            return Response(
+                content="/* VoiceDesk AI widget paused or unavailable */\n",
+                status_code=200,
+                media_type="application/javascript",
+                headers={"Cache-Control": "no-store"},
+            )
+        client_js_literal = _json_for_js(widget.widget_client_embed_config(client))
+        headers["Cache-Control"] = "no-store"
+
     root = widget.widget_public_root(request.headers)
     template = (_STATIC_DIR / "widget.js").read_text(encoding="utf-8")
     if template.count(_WIDGET_JS_PLACEHOLDER) != 1:
         raise RuntimeError(
             f"Expected exactly 1 {_WIDGET_JS_PLACEHOLDER} placeholder in static/widget.js"
         )
-    body = template.replace(_WIDGET_JS_PLACEHOLDER, json.dumps(root), 1)
+    if template.count(_WIDGET_JS_CLIENT_PLACEHOLDER) != 1:
+        raise RuntimeError(
+            f"Expected exactly 1 {_WIDGET_JS_CLIENT_PLACEHOLDER} placeholder in static/widget.js"
+        )
+    body = template.replace(_WIDGET_JS_PLACEHOLDER, json.dumps(root), 1).replace(
+        _WIDGET_JS_CLIENT_PLACEHOLDER, client_js_literal, 1
+    )
     # The body differs per Host only when PUBLIC_BASE_URL is unset; vary on it.
-    vary = "Host" if not get_settings().public_base_url else "Accept-Encoding"
-    return Response(content=body, media_type="application/javascript", headers={"Vary": vary})
+    headers["Vary"] = "Host" if not get_settings().public_base_url else "Accept-Encoding"
+    return Response(content=body, media_type="application/javascript", headers=headers)
 
 
 class WidgetTokenRequest(BaseModel):
@@ -1132,6 +1266,8 @@ class WidgetTokenRequest(BaseModel):
 
     # Cloudflare Turnstile response tokens can be up to 2048 chars; allow headroom.
     turnstile_token: str | None = Field(default=None, max_length=4096)
+    client: str | None = Field(default=None, max_length=64)
+    client_id: str | None = Field(default=None, max_length=64)
     niche: str | None = Field(default=None, max_length=64)
     language: str | None = Field(default=None, max_length=16)
     parent_origin: str | None = Field(default=None, max_length=512)
@@ -1145,6 +1281,8 @@ class WidgetChatRequest(BaseModel):
     turnstile_token: str | None = Field(default=None, max_length=4096)
     chat_session_token: str | None = Field(default=None, max_length=1024)
     chat_token: str | None = Field(default=None, max_length=1024)
+    client: str | None = Field(default=None, max_length=64)
+    client_id: str | None = Field(default=None, max_length=64)
     niche: str | None = Field(default=None, max_length=64)
     language: str | None = Field(default=None, max_length=16)
     business_name: str | None = Field(default=None, max_length=200)
@@ -1157,23 +1295,29 @@ def _verify_widget_request_origin(
     parent_origin_raw: str | None,
     *,
     surface: str = "Widget",
+    allowed_origins: set[str] | None = None,
+    allow_self_parent: bool = False,
 ) -> tuple[str, JSONResponse | None]:
-    """Enforce ``WIDGET_ALLOWED_ORIGINS`` + self-iframe origin on public widget APIs.
+    """Enforce allowed origins + self-iframe origin on public widget APIs.
 
     Returns ``(bound_origin, error_response)``. When ``error_response`` is not
     ``None`` the caller must return it immediately (fail-closed 403).
     """
-    allowed = widget.widget_allowed_origins()
-    if not allowed:
-        return "", _widget_error(403, "widget not configured")
-
-    origin = widget.normalize_origin(request.headers.get("origin"))
     self_origins = widget.request_self_origins(request.headers, url_scheme=request.url.scheme)
+    if allowed_origins is None:
+        allowed = widget.widget_allowed_origins()
+        if not allowed:
+            return "", _widget_error(403, "widget not configured")
+    else:
+        allowed = allowed_origins
+
+    parent_allowed = allowed | self_origins if allow_self_parent else allowed
+    origin = widget.normalize_origin(request.headers.get("origin"))
     is_allowed_origin = bool(origin) and widget.origin_is_allowed(origin, allowed)
     is_self_origin = bool(origin) and widget.origin_in_set(origin, self_origins)
 
     parent_origin = widget.normalize_origin(parent_origin_raw)
-    if parent_origin and not widget.origin_is_allowed(parent_origin, allowed):
+    if parent_origin and not widget.origin_is_allowed(parent_origin, parent_allowed):
         logger.warning(
             "{} rejected: disallowed parent_origin '{}' (Origin='{}')",
             surface,
@@ -1220,8 +1364,30 @@ async def api_widget_token(req: WidgetTokenRequest, request: Request) -> JSONRes
     Returns ``{"token", "max_seconds", "ws_url"}`` for the widget UI.
     """
     s = get_settings()
+    client_slug = (
+        req.client
+        or req.client_id
+        or request.query_params.get("client")
+        or request.query_params.get("client_id")
+        or ""
+    ).strip().lower() or None
+
+    client_row: dict[str, Any] | None = None
+    client_allowed: set[str] | None = None
+    if client_slug:
+        client_row = _lookup_active_client(client_slug)
+        if client_row is None:
+            return _widget_error(403, "widget paused or unavailable")
+        if client_row.get("mode") == "chat":
+            return _widget_error(403, "voice mode is disabled for this client")
+        client_allowed = set(widget.safe_origin_list(client_row.get("allowed_origins")))
+
     bound_origin, err = _verify_widget_request_origin(
-        request, req.parent_origin or req.origin, surface="Widget token"
+        request,
+        req.parent_origin or req.origin,
+        surface="Widget token",
+        allowed_origins=client_allowed,
+        allow_self_parent=client_row is not None,
     )
     if err is not None:
         return err
@@ -1249,8 +1415,15 @@ async def api_widget_token(req: WidgetTokenRequest, request: Request) -> JSONRes
         logger.warning("Widget token rate-limited ip={} reason={}", client_ip, reason)
         return _widget_error(429, "Too many AI calls from this network. Please try again later.")
 
-    max_seconds = min(int(s.widget_max_seconds or 90), 90)
-    token = widget.issue_widget_token(client_ip=client_ip, origin=bound_origin)
+    if client_row is not None:
+        max_seconds = min(max(1, int(client_row.get("max_seconds") or 60)), 90)
+    else:
+        max_seconds = min(int(s.widget_max_seconds or 90), 90)
+    token = widget.issue_widget_token(
+        client_ip=client_ip,
+        origin=bound_origin,
+        client_id=client_row["slug"] if client_row is not None else None,
+    )
 
     # The ws_url is built from the request host (preferring X-Forwarded-Host)
     # so the widget UI connects back to this same deployment (wss over TLS).
@@ -1261,13 +1434,23 @@ async def api_widget_token(req: WidgetTokenRequest, request: Request) -> JSONRes
         else (request.headers.get("host") or "").strip().rstrip("/")
     )
     secure = _request_is_http_secure(request)
-    ws_url = widget.build_widget_ws_url(host, secure=secure, token=token)
+    ws_url = widget.build_widget_ws_url(
+        host,
+        secure=secure,
+        token=token,
+        client_id=client_row["slug"] if client_row is not None else None,
+    )
 
     payload = widget.widget_token_response_payload(
         token, ws_url=ws_url, max_seconds=max_seconds
     )
-    payload["niche"] = (req.niche or DEFAULT_NICHE_ID)
-    payload["language"] = (req.language or DEFAULT_LANGUAGE)
+    if client_row is not None:
+        payload["client"] = client_row["slug"]
+        payload["niche"] = req.niche or client_row["niche"]
+        payload["language"] = req.language or client_row["default_language"]
+    else:
+        payload["niche"] = req.niche or DEFAULT_NICHE_ID
+        payload["language"] = req.language or DEFAULT_LANGUAGE
     return JSONResponse(content=payload)
 
 
@@ -1282,8 +1465,30 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
     ``save_lead`` tool are persisted with ``source="website_widget_chat"``.
     """
     s = get_settings()
+    client_slug = (
+        req.client
+        or req.client_id
+        or request.query_params.get("client")
+        or request.query_params.get("client_id")
+        or ""
+    ).strip().lower() or None
+
+    client_row: dict[str, Any] | None = None
+    client_allowed: set[str] | None = None
+    if client_slug:
+        client_row = _lookup_active_client(client_slug)
+        if client_row is None:
+            return _widget_error(403, "widget paused or unavailable")
+        if client_row.get("mode") == "voice":
+            return _widget_error(403, "chat mode is disabled for this client")
+        client_allowed = set(widget.safe_origin_list(client_row.get("allowed_origins")))
+
     bound_origin, err = _verify_widget_request_origin(
-        request, req.parent_origin or req.origin, surface="Widget chat"
+        request,
+        req.parent_origin or req.origin,
+        surface="Widget chat",
+        allowed_origins=client_allowed,
+        allow_self_parent=client_row is not None,
     )
     if err is not None:
         return err
@@ -1310,24 +1515,61 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
                     "code": "session_expired",
                 },
             )
+        sess_client_id = session.get("client_id")
+        if sess_client_id:
+            if client_slug and client_slug != sess_client_id:
+                return _widget_error(403, "chat session client mismatch")
+            if client_row is None:
+                client_slug = sess_client_id
+                client_row = _lookup_active_client(client_slug)
+                if client_row is None:
+                    return _widget_error(403, "widget paused or unavailable")
+                if client_row.get("mode") == "voice":
+                    return _widget_error(403, "chat mode is disabled for this client")
+                client_allowed = set(widget.safe_origin_list(client_row.get("allowed_origins")))
+                bound_origin, err = _verify_widget_request_origin(
+                    request,
+                    req.parent_origin or req.origin,
+                    surface="Widget chat",
+                    allowed_origins=client_allowed,
+                    allow_self_parent=True,
+                )
+                if err is not None:
+                    return err
+        elif client_slug:
+            return _widget_error(403, "chat session client mismatch")
 
-    raw_niche = (
-        req.niche.strip()
-        if req.niche and req.niche.strip()
-        else (session["niche"] if session else DEFAULT_NICHE_ID)
-    )
-    raw_language = (
-        req.language.strip()
-        if req.language and req.language.strip()
-        else (session["language"] if session else DEFAULT_LANGUAGE)
-    )
+    if client_row is not None:
+        raw_niche = client_row["niche"]
+        raw_language = (
+            req.language.strip()
+            if req.language and req.language.strip()
+            else (session["language"] if session else client_row["default_language"])
+        )
+        custom_prompt = (client_row.get("system_prompt") or "").strip() or None
+    else:
+        raw_niche = (
+            req.niche.strip()
+            if req.niche and req.niche.strip()
+            else (session["niche"] if session else DEFAULT_NICHE_ID)
+        )
+        raw_language = (
+            req.language.strip()
+            if req.language and req.language.strip()
+            else (session["language"] if session else DEFAULT_LANGUAGE)
+        )
+        custom_prompt = None
     try:
         niche = get_niche(raw_niche)
         resolved_language = normalize_language(raw_language)
     except ValueError as exc:
         return _widget_error(400, str(exc))
     resolved_niche = niche["id"]
-    resolved_business = resolve_business_name(resolved_niche, req.business_name)
+    resolved_business = (
+        client_row["business_name"]
+        if client_row is not None
+        else resolve_business_name(resolved_niche, req.business_name)
+    )
 
     if session is None and s.widget_turnstile_enabled:
         good, detail = security.verify_turnstile(
@@ -1367,14 +1609,14 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
         logger.exception("Failed initializing widget chat call log in SQLite")
 
     try:
-        out = await _test_chat_gemini(
-            s,
-            user_message,
-            history,
-            niche_id=resolved_niche,
-            business_name=resolved_business,
-            language=resolved_language,
-        )
+        gemini_kwargs: dict[str, Any] = {
+            "niche_id": resolved_niche,
+            "business_name": resolved_business,
+            "language": resolved_language,
+        }
+        if custom_prompt:
+            gemini_kwargs["custom_system_prompt"] = custom_prompt
+        out = await _test_chat_gemini(s, user_message, history, **gemini_kwargs)
     except Exception as exc:
         logger.warning("widget-chat (gemini) failed: {}", exc)
         if call_id and created_new_call:
@@ -1404,6 +1646,7 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
                 preferred_slot=str(args.get("preferred_slot") or ""),
                 notes=str(args.get("notes") or ""),
                 source=widget.LEAD_SOURCE_WIDGET_CHAT,
+                client_id=client_row["slug"] if client_row is not None else None,
                 webhook_status="not_configured",
             )
             schedule_lead_webhook(lead_record, request_origin=_server_origin(request))
@@ -1414,6 +1657,7 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
                     "requirement": lead_record["requirement"],
                     "preferred_slot": lead_record["preferred_slot"],
                     "source": lead_record["source"],
+                    "client_id": lead_record.get("client_id"),
                 }
             )
         except Exception:
@@ -1438,6 +1682,7 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
             niche=resolved_niche,
             language=resolved_language,
             call_id=call_id,
+            client_id=client_row["slug"] if client_row is not None else None,
         )
     else:
         chat_token = raw_chat_token
@@ -1450,26 +1695,40 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
         call_id=call_id,
     )
 
-    return JSONResponse(
-        content={
-            "ok": True,
-            "reply": reply_text,
-            "chat_session_token": chat_token,
-            "chat_token": chat_token,
-            "call_id": call_id,
-            "niche": resolved_niche,
-            "business_name": resolved_business,
-            "language": resolved_language,
-            "lead_saved": bool(saved_leads),
-            "saved_leads": saved_leads,
-        }
-    )
+    resp_payload: dict[str, Any] = {
+        "ok": True,
+        "reply": reply_text,
+        "chat_session_token": chat_token,
+        "chat_token": chat_token,
+        "call_id": call_id,
+        "niche": resolved_niche,
+        "business_name": resolved_business,
+        "language": resolved_language,
+        "lead_saved": bool(saved_leads),
+        "saved_leads": saved_leads,
+    }
+    if client_row is not None:
+        resp_payload["client"] = client_row["slug"]
+    return JSONResponse(content=resp_payload)
 
 
 @app.get("/api/widget/config", include_in_schema=False)
-async def api_widget_config() -> dict[str, Any]:
+async def api_widget_config(request: Request) -> JSONResponse:
     """Public, secret-free widget configuration for the embed UI."""
-    return widget.widget_config_public()
+    client_param = (
+        request.query_params.get("client")
+        or request.query_params.get("client_id")
+        or ""
+    ).strip().lower()
+    if client_param:
+        client = _lookup_active_client(client_param)
+        if client is None:
+            return _widget_error(403, "widget paused or unavailable")
+        return JSONResponse(
+            content=widget.widget_config_public_for_client(client),
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(content=widget.widget_config_public())
 
 
 @app.get("/api/widget/status", include_in_schema=False)
@@ -1496,17 +1755,47 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
     On any token/origin rejection the socket is accepted then closed with
     close code ``1008`` (policy violation) before any pipeline is started.
     """
-    allowed = widget.widget_allowed_origins()
-    if not allowed:
-        await websocket.accept()
-        await _ws_reject_close(websocket, "widget not configured")
-        return
-
     token = (websocket.query_params.get("token") or "").strip()
     client_ip = widget.client_ip_from_headers(websocket.headers)
     ws_origin = widget.normalize_origin(websocket.headers.get("origin"))
 
-    origin_ok, origin_reason = widget.widget_ws_origin_ok(websocket)
+    raw_client = (
+        websocket.query_params.get("client")
+        or websocket.query_params.get("client_id")
+        or ""
+    ).strip().lower() or None
+    tok_client_id = security.widget_token_client_id(token)
+    if raw_client and tok_client_id and raw_client != tok_client_id:
+        await websocket.accept()
+        await _ws_reject_close(websocket, "client token mismatch")
+        return
+    effective_client_slug = raw_client or tok_client_id
+
+    client_row: dict[str, Any] | None = None
+    client_allowed: set[str] | None = None
+    if effective_client_slug:
+        client_row = _lookup_active_client(effective_client_slug)
+        if client_row is None:
+            await websocket.accept()
+            await _ws_reject_close(websocket, "client widget paused or unavailable")
+            return
+        if client_row.get("mode") == "chat":
+            await websocket.accept()
+            await _ws_reject_close(websocket, "voice mode is disabled for this client")
+            return
+        client_allowed = set(widget.safe_origin_list(client_row.get("allowed_origins")))
+    else:
+        allowed = widget.widget_allowed_origins()
+        if not allowed:
+            await websocket.accept()
+            await _ws_reject_close(websocket, "widget not configured")
+            return
+
+    origin_ok, origin_reason = widget.widget_ws_origin_ok(
+        websocket,
+        allowed_origins=client_allowed,
+        allow_self_parent=client_row is not None,
+    )
     if origin_ok:
         self_origins = widget.request_self_origins(
             websocket.headers, url_scheme=websocket.url.scheme
@@ -1517,6 +1806,7 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
             client_ip=client_ip,
             ws_origin=ws_origin,
             is_self_origin=is_self_origin,
+            allowed_origins=client_allowed,
         )
     else:
         tok_ok, tok_reason = False, ""
@@ -1553,11 +1843,22 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
         await websocket.close()
         return
 
-    # Resolve session params with safe defaults (the widget passes these as
-    # query params from the embed script attributes).
-    raw_niche = (websocket.query_params.get("niche") or "").strip() or None
+    # Resolve session params with safe defaults (client DB values override
+    # query params when in multi-client mode).
     raw_language = (websocket.query_params.get("language") or "").strip() or None
-    raw_business = (websocket.query_params.get("business_name") or "").strip() or None
+    if client_row is not None:
+        raw_niche = client_row["niche"]
+        raw_business = client_row["business_name"]
+        raw_language = raw_language or client_row["default_language"]
+        cap_sec = min(max(1, int(client_row.get("max_seconds") or 60)), 90)
+        custom_prompt = (client_row.get("system_prompt") or "").strip() or None
+        client_id_val: str | None = client_row["slug"]
+    else:
+        raw_niche = (websocket.query_params.get("niche") or "").strip() or None
+        raw_business = (websocket.query_params.get("business_name") or "").strip() or None
+        cap_sec = min(int(s.widget_max_seconds or 90), 90)
+        custom_prompt = None
+        client_id_val = None
     try:
         niche = get_niche(raw_niche)
         resolved_language = normalize_language(raw_language)
@@ -1569,10 +1870,9 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
     resolved_niche = niche["id"]
     resolved_business = resolve_business_name(resolved_niche, raw_business)
 
-    cap_sec = min(int(s.widget_max_seconds or 90), 90)
     logger.info(
-        "Public widget voice call started niche={} language={} business='{}' cap={}s ip={}",
-        resolved_niche, resolved_language, resolved_business, cap_sec, client_ip,
+        "Public widget voice call started client={} niche={} language={} business='{}' cap={}s ip={}",
+        client_id_val, resolved_niche, resolved_language, resolved_business, cap_sec, client_ip,
     )
 
     call_id: str | None = None
@@ -1598,6 +1898,8 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
             language=resolved_language,
             call_id=call_id,
             lead_source=widget.LEAD_SOURCE_WIDGET,
+            client_id=client_id_val,
+            custom_system_prompt=custom_prompt,
             max_session_seconds=cap_sec,
         )
         await runner.run()
@@ -2065,6 +2367,358 @@ async def api_sarvam_lead_webhook(request: Request) -> JSONResponse:
         status_code=200,
         content={"ok": True, "lead_id": lead_record["id"], "message": "Lead saved successfully in VoiceDesk AI"},
     )
+
+
+# ---------------------------------------------------------------------------
+# Multi-Client 1-Click Onboarding CRUD API (admin session protected)
+# ---------------------------------------------------------------------------
+class ClientCreateRequest(BaseModel):
+    business_name: str = Field(min_length=1, max_length=200)
+    slug: str | None = Field(default=None, max_length=64)
+    niche: str = Field(default="dental_clinic", max_length=64)
+    allowed_origins: str = Field(default="", max_length=2048)
+    system_prompt: str = Field(default="", max_length=8000)
+    brand_color: str = Field(default="#6366f1", max_length=16)
+    default_language: str = Field(default="hi-IN", max_length=16)
+    max_seconds: int = Field(default=60, ge=1, le=90)
+    mode: Literal["both", "voice", "chat"] = "both"
+    webhook_url: str = Field(default="", max_length=2048)
+    is_active: bool | Literal[0, 1] = 1
+
+
+class ClientUpdateRequest(BaseModel):
+    business_name: str | None = Field(default=None, min_length=1, max_length=200)
+    niche: str | None = Field(default=None, max_length=64)
+    allowed_origins: str | None = Field(default=None, max_length=2048)
+    system_prompt: str | None = Field(default=None, max_length=8000)
+    brand_color: str | None = Field(default=None, max_length=16)
+    default_language: str | None = Field(default=None, max_length=16)
+    max_seconds: int | None = Field(default=None, ge=1, le=90)
+    mode: Literal["both", "voice", "chat"] | None = None
+    webhook_url: str | None = Field(default=None, max_length=2048)
+    is_active: bool | Literal[0, 1] | None = None
+
+
+def _client_api_payload(client: dict[str, Any], request: Request) -> dict[str, Any]:
+    base_url = widget.widget_public_root(request.headers) or _server_origin(request)
+    slug = client["slug"]
+    out = dict(client)
+    out["lead_count"] = int(out.get("lead_count") or 0)
+    out["is_active"] = 1 if out.get("is_active") else 0
+    out["embed_code"] = widget.build_client_embed_snippet(base_url, slug)
+    out["demo_url"] = f"{base_url}/demo/{slug}"
+    return out
+
+
+def _validate_client_niche(raw: str) -> str:
+    cleaned = (raw or "").strip().lower() or "dental_clinic"
+    get_niche(cleaned)  # raises ValueError on invalid niche
+    return cleaned
+
+
+@app.get("/api/clients")
+async def api_list_clients(request: Request) -> list[dict[str, Any]]:
+    """List all onboarded clients with lead counts, embed codes, and demo URLs."""
+    _require_session(request)
+    return [_client_api_payload(c, request) for c in db.list_clients()]
+
+
+@app.get("/api/clients/{slug}")
+async def api_get_client(slug: str, request: Request) -> dict[str, Any]:
+    """Fetch a single client record."""
+    _require_session(request)
+    client = db.get_client(slug)
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+    return _client_api_payload(client, request)
+
+
+@app.post("/api/clients", status_code=201)
+async def api_create_client(req: ClientCreateRequest, request: Request) -> JSONResponse:
+    """Create a new client, sanitize origins/color/webhook, and return 201."""
+    _require_session(request)
+    _require_csrf_safe(request)
+
+    business_name = req.business_name.strip()
+    if not business_name:
+        raise HTTPException(status_code=400, detail="business_name cannot be empty")
+
+    try:
+        slug = (
+            widget.normalize_slug(req.slug)
+            if req.slug is not None and req.slug.strip()
+            else widget.generate_unique_slug(business_name)
+        )
+        niche = _validate_client_niche(req.niche)
+        allowed_origins = widget.sanitize_allowed_origins(req.allowed_origins)
+        brand_color = widget.sanitize_brand_color(req.brand_color)
+        default_language = normalize_language(req.default_language)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if db.client_slug_exists(slug):
+        raise HTTPException(status_code=409, detail=f"Client slug '{slug}' already exists")
+
+    webhook_url = req.webhook_url.strip()
+    if webhook_url:
+        _validate_webhook_url(webhook_url, request=request)
+
+    created = db.create_client(
+        slug=slug,
+        business_name=business_name,
+        niche=niche,
+        allowed_origins=allowed_origins,
+        system_prompt=req.system_prompt,
+        brand_color=brand_color,
+        default_language=default_language,
+        max_seconds=req.max_seconds,
+        mode=req.mode,
+        webhook_url=webhook_url,
+        is_active=1 if req.is_active else 0,
+    )
+    return JSONResponse(status_code=201, content=_client_api_payload(created, request))
+
+
+@app.patch("/api/clients/{slug}")
+async def api_update_client(slug: str, req: ClientUpdateRequest, request: Request) -> dict[str, Any]:
+    """Partially update an existing client (settings, origins, prompt, is_active)."""
+    _require_session(request)
+    _require_csrf_safe(request)
+
+    norm_slug = (slug or "").strip().lower()
+    if not db.client_slug_exists(norm_slug):
+        raise HTTPException(status_code=404, detail="Client not found")
+
+    updates: dict[str, Any] = {}
+    try:
+        if req.business_name is not None:
+            bn = req.business_name.strip()
+            if not bn:
+                raise HTTPException(status_code=400, detail="business_name cannot be empty")
+            updates["business_name"] = bn
+        if req.niche is not None:
+            updates["niche"] = _validate_client_niche(req.niche)
+        if req.allowed_origins is not None:
+            updates["allowed_origins"] = widget.sanitize_allowed_origins(req.allowed_origins)
+        if req.system_prompt is not None:
+            updates["system_prompt"] = req.system_prompt
+        if req.brand_color is not None:
+            updates["brand_color"] = widget.sanitize_brand_color(req.brand_color)
+        if req.default_language is not None:
+            updates["default_language"] = normalize_language(req.default_language)
+        if req.max_seconds is not None:
+            updates["max_seconds"] = req.max_seconds
+        if req.mode is not None:
+            updates["mode"] = req.mode
+        if req.webhook_url is not None:
+            wh = req.webhook_url.strip()
+            if wh:
+                _validate_webhook_url(wh, request=request)
+            updates["webhook_url"] = wh
+        if req.is_active is not None:
+            updates["is_active"] = 1 if req.is_active else 0
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    updated = db.update_client(norm_slug, updates)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+    return _client_api_payload(updated, request)
+
+
+@app.delete("/api/clients/{slug}")
+async def api_delete_client(slug: str, request: Request) -> dict[str, Any]:
+    """Delete a client cleanly without dropping existing leads."""
+    _require_session(request)
+    _require_csrf_safe(request)
+    norm_slug = (slug or "").strip().lower()
+    if not db.delete_client(norm_slug):
+        raise HTTPException(status_code=404, detail="Client not found")
+    return {"ok": True, "deleted": norm_slug}
+
+
+# ---------------------------------------------------------------------------
+# Public Shareable Pitch Demo Page (GET /demo/{slug})
+# ---------------------------------------------------------------------------
+@app.get("/demo/{slug}", response_model=None, include_in_schema=False)
+async def client_demo_page(slug: str) -> HTMLResponse:
+    """Strictly public shareable pitch demo page for an active client."""
+    client = _lookup_active_client(slug)
+    if client is None:
+        return HTMLResponse(
+            status_code=404,
+            content=(
+                "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\">"
+                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0\">"
+                "<title>Demo Unavailable</title>"
+                "<style>"
+                "*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;"
+                "padding:24px;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;"
+                "background:#0f172a;color:#e2e8f0;}"
+                ".card{max-width:440px;width:100%;padding:36px 28px;border-radius:20px;"
+                "background:#1e293b;border:1px solid rgba(148,163,184,.2);text-align:center;"
+                "box-shadow:0 24px 60px -20px rgba(0,0,0,.55);}"
+                "h1{margin:0 0 10px;font-size:22px;color:#fff;}"
+                "p{margin:0;font-size:14px;line-height:1.6;color:#94a3b8;}"
+                ".code{display:inline-block;margin-bottom:14px;padding:4px 12px;border-radius:999px;"
+                "font-size:12px;font-weight:700;background:rgba(248,113,113,.14);color:#fca5a5;}"
+                "</style></head><body><main class=\"card\">"
+                "<span class=\"code\">404 &middot; Demo Unavailable</span>"
+                "<h1>Preview Paused or Not Found</h1>"
+                "<p>This AI receptionist demo link is currently inactive or does not exist. "
+                "Please contact Software Pro / VoiceDesk AI to activate it.</p>"
+                "</main></body></html>"
+            ),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    business_name = _html.escape(str(client["business_name"]))
+    safe_slug = _html.escape(str(client["slug"]))
+    brand_color = widget.sanitize_brand_color(client.get("brand_color"), default="#6366f1")
+    brand_dark = _shade_hex(brand_color, 0.72)
+    try:
+        niche_label = _html.escape(str(get_niche(client.get("niche")).get("label") or "AI Receptionist"))
+    except ValueError:
+        niche_label = "AI Receptionist"
+    mode_map = {"both": "Voice & Chat", "voice": "Voice Only", "chat": "Chat Only"}
+    mode_label = _html.escape(mode_map.get(str(client.get("mode") or "both"), "Voice & Chat"))
+    lang_label = _html.escape(str(client.get("default_language") or "hi-IN"))
+    max_sec = min(max(1, int(client.get("max_seconds") or 60)), 90)
+    initials = _html.escape(
+        "".join(p[0] for p in str(client["business_name"]).split()[:2] if p).upper() or "AI"
+    )
+
+    page = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{business_name} — Live AI Receptionist Preview</title>
+  <style>
+    :root {{
+      --accent: {brand_color};
+      --accent-dark: {brand_dark};
+    }}
+    *, *::before, *::after {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans Devanagari', sans-serif;
+      color: #0f172a;
+      background:
+        radial-gradient(circle at 15% 18%, color-mix(in srgb, var(--accent) 16%, transparent) 0%, transparent 45%),
+        radial-gradient(circle at 85% 82%, color-mix(in srgb, var(--accent) 12%, transparent) 0%, transparent 48%),
+        #f8fafc;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 18px 104px;
+    }}
+    .wrap {{ width: 100%; max-width: 680px; }}
+    .badge {{
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 14px; border-radius: 999px;
+      background: #fff; border: 1px solid #e2e8f0;
+      box-shadow: 0 4px 16px -8px rgba(15, 23, 42, .12);
+      font-size: 12px; font-weight: 600; color: #334155;
+      margin-bottom: 18px;
+    }}
+    .dot {{
+      width: 8px; height: 8px; border-radius: 50%;
+      background: #16a34a;
+      box-shadow: 0 0 0 4px rgba(22, 163, 74, .16);
+    }}
+    .card {{
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 24px;
+      overflow: hidden;
+      box-shadow: 0 24px 60px -24px rgba(15, 23, 42, .2);
+    }}
+    .hero {{
+      padding: 32px 28px;
+      color: #fff;
+      background: linear-gradient(135deg, var(--accent) 0%, var(--accent-dark) 100%);
+      display: flex;
+      align-items: center;
+      gap: 18px;
+    }}
+    .logo {{
+      width: 56px; height: 56px; border-radius: 16px; flex-shrink: 0;
+      background: rgba(255,255,255,.18);
+      border: 1px solid rgba(255,255,255,.32);
+      display: grid; place-items: center;
+      font-size: 20px; font-weight: 800; letter-spacing: .02em;
+    }}
+    .hero h1 {{ margin: 0; font-size: clamp(22px, 4vw, 30px); line-height: 1.2; }}
+    .hero p {{ margin: 6px 0 0; font-size: 13.5px; opacity: .92; }}
+    .body {{ padding: 26px 28px 30px; }}
+    .lead {{ margin: 0 0 20px; font-size: 15px; line-height: 1.65; color: #334155; }}
+    .pills {{ display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 22px; }}
+    .pill {{
+      padding: 6px 12px; border-radius: 10px;
+      background: #f1f5f9; border: 1px solid #e2e8f0;
+      font-size: 12px; font-weight: 600; color: #334155;
+    }}
+    .hint {{
+      display: flex; align-items: flex-start; gap: 12px;
+      padding: 14px 16px; border-radius: 14px;
+      background: #f8fafc; border: 1px solid #e2e8f0;
+      font-size: 13.5px; line-height: 1.5; color: #475569;
+    }}
+    .hint strong {{ color: #0f172a; }}
+    .accent-bar {{
+      width: 4px; align-self: stretch; border-radius: 999px;
+      background: var(--accent); flex-shrink: 0;
+    }}
+    .foot {{
+      margin-top: 18px; text-align: center;
+      font-size: 12px; color: #64748b;
+    }}
+    @media (max-width: 520px) {{
+      .hero {{ padding: 24px 20px; flex-direction: column; align-items: flex-start; gap: 12px; }}
+      .body {{ padding: 22px 20px 24px; }}
+    }}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="badge"><span class="dot" aria-hidden="true"></span>Live Preview Active</div>
+    <main class="card">
+      <section class="hero">
+        <div class="logo" aria-hidden="true">{initials}</div>
+        <div>
+          <h1>{business_name}</h1>
+          <p>Live AI Receptionist Preview &mdash; Powered by Software Pro / VoiceDesk AI</p>
+        </div>
+      </section>
+      <section class="body">
+        <p class="lead">
+          Experience how an instant AI receptionist greets visitors for <strong>{business_name}</strong>,
+          answers service and timing questions naturally, and captures qualified leads 24&times;7.
+        </p>
+        <div class="pills">
+          <span class="pill">{niche_label}</span>
+          <span class="pill">Mode: {mode_label}</span>
+          <span class="pill">Default: {lang_label}</span>
+          <span class="pill">Limit: {max_sec}s per call</span>
+        </div>
+        <div class="hint">
+          <span class="accent-bar" aria-hidden="true"></span>
+          <div>
+            <strong>Try it live:</strong> Tap the floating AI orb button in the bottom-right corner
+            to start a live preview session.
+          </div>
+        </div>
+      </section>
+    </main>
+    <p class="foot">Powered by Software Pro / VoiceDesk AI</p>
+  </div>
+  <script src="/widget.js?client={safe_slug}"></script>
+</body>
+</html>"""
+    return HTMLResponse(content=page, status_code=200, headers={"Cache-Control": "no-store"})
 
 
 # ---------------------------------------------------------------------------

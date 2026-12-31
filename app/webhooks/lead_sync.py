@@ -89,8 +89,19 @@ def _truncate(value: str | None, limit: int = _RESPONSE_SNIPPET_LIMIT) -> str:
     return str(value).strip()[:limit]
 
 
-def resolve_webhook_config() -> tuple[str, str]:
-    """Return ``(webhook_url, webhook_secret)`` from DB settings or ``.env`` fallback."""
+def resolve_webhook_config(*, client_id: str | None = None) -> tuple[str, str]:
+    """Return ``(webhook_url, webhook_secret)`` from client override, DB settings, or ``.env``."""
+    norm_client_id = (client_id or "").strip().lower()
+    if norm_client_id:
+        try:
+            client = db.get_client(norm_client_id)
+        except Exception:
+            client = None
+        if client:
+            client_url = (client.get("webhook_url") or "").strip()
+            if client_url:
+                return client_url, ""
+
     env_settings = get_settings()
     try:
         raw = db.get_raw_settings()
@@ -104,9 +115,9 @@ def resolve_webhook_config() -> tuple[str, str]:
     return url, secret
 
 
-def resolve_webhook_url() -> str:
+def resolve_webhook_url(*, client_id: str | None = None) -> str:
     """Return the active CRM webhook URL, or ``""`` if not configured."""
-    url, _ = resolve_webhook_config()
+    url, _ = resolve_webhook_config(client_id=client_id)
     return url
 
 
@@ -129,6 +140,7 @@ def build_lead_webhook_payload(
     notes: str = "",
     created_at: str | None = None,
     source: str = "ai_voice_agent",
+    client_id: str | None = None,
     is_test: bool = False,
 ) -> dict[str, Any]:
     """Build the standardized ``lead.created`` JSON webhook payload."""
@@ -149,6 +161,8 @@ def build_lead_webhook_payload(
         "created_at": created_at or db.utc_now_iso(),
         "source": source,
     }
+    if client_id:
+        payload["client_id"] = client_id
     if is_test:
         payload["is_test"] = True
     return payload
@@ -301,6 +315,7 @@ async def deliver_lead_webhook(
     points back at this same deployment.
     """
     lead_id = str(lead.get("id") or "")
+    client_id = (lead.get("client_id") or "").strip().lower() or None
     payload = build_lead_webhook_payload(
         lead_id=lead_id,
         call_id=lead.get("call_id"),
@@ -314,9 +329,10 @@ async def deliver_lead_webhook(
         notes=str(lead.get("notes") or ""),
         created_at=lead.get("created_at"),
         source="ai_voice_agent",
+        client_id=client_id,
     )
 
-    url, secret = resolve_webhook_config()
+    url, secret = resolve_webhook_config(client_id=client_id)
     if not url:
         if lead_id:
             try:
@@ -448,7 +464,8 @@ def schedule_lead_webhook(
     recognise the sanctioned internal test-receiver URL.
     """
     lead_id = str(lead.get("id") or "")
-    url = resolve_webhook_url()
+    client_id = (lead.get("client_id") or "").strip().lower() or None
+    url = resolve_webhook_url(client_id=client_id)
     if not url:
         if lead_id:
             try:

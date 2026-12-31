@@ -49,6 +49,7 @@ VALID_CHANNELS = frozenset({"voice", "text"})
 VALID_CALL_STATUSES = frozenset({"active", "completed", "error"})
 VALID_LEAD_STATUSES = frozenset({"new", "contacted", "converted"})
 VALID_WEBHOOK_STATUSES = frozenset({"not_configured", "pending", "sent", "failed"})
+VALID_CLIENT_MODES = frozenset({"both", "voice", "chat"})
 
 SETTING_KEYS: tuple[str, ...] = (
     "webhook_url",
@@ -59,6 +60,17 @@ SETTING_KEYS: tuple[str, ...] = (
 )
 
 _WRITE_LOCK = threading.RLock()
+_ORIGINS_CACHE_LOCK = threading.Lock()
+_ACTIVE_CLIENT_ORIGINS_CACHE: dict[str, tuple[str, ...]] = {}
+
+
+def invalidate_client_origins_cache(*, db_path: Path | None = None) -> None:
+    """Clear the cached active client origins (all DBs when ``db_path`` is None)."""
+    with _ORIGINS_CACHE_LOCK:
+        if db_path is None:
+            _ACTIVE_CLIENT_ORIGINS_CACHE.clear()
+        else:
+            _ACTIVE_CLIENT_ORIGINS_CACHE.pop(str(Path(db_path).resolve()), None)
 
 
 def utc_now_iso() -> str:
@@ -137,6 +149,7 @@ def init_db(db_path: Path | None = None) -> Path:
                     preferred_slot    TEXT NOT NULL DEFAULT '',
                     notes             TEXT NOT NULL DEFAULT '',
                     source            TEXT NOT NULL DEFAULT 'voice',
+                    client_id         TEXT,
                     lead_status       TEXT NOT NULL DEFAULT 'new'
                                       CHECK (lead_status IN ('new', 'contacted', 'converted')),
                     webhook_status    TEXT NOT NULL DEFAULT 'not_configured'
@@ -144,6 +157,24 @@ def init_db(db_path: Path | None = None) -> Path:
                     webhook_http_code INTEGER,
                     webhook_response  TEXT,
                     created_at        TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS clients (
+                    slug             TEXT PRIMARY KEY,
+                    business_name    TEXT NOT NULL,
+                    niche            TEXT NOT NULL DEFAULT 'dental_clinic',
+                    allowed_origins  TEXT NOT NULL DEFAULT '',
+                    system_prompt    TEXT NOT NULL DEFAULT '',
+                    brand_color      TEXT NOT NULL DEFAULT '#6366f1',
+                    default_language TEXT NOT NULL DEFAULT 'hi-IN',
+                    max_seconds      INTEGER NOT NULL DEFAULT 60,
+                    mode             TEXT NOT NULL DEFAULT 'both'
+                                     CHECK (mode IN ('both', 'voice', 'chat')),
+                    webhook_url      TEXT NOT NULL DEFAULT '',
+                    is_active        INTEGER NOT NULL DEFAULT 1
+                                     CHECK (is_active IN (0, 1)),
+                    created_at       TEXT NOT NULL,
+                    updated_at       TEXT NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS settings (
@@ -166,14 +197,18 @@ def init_db(db_path: Path | None = None) -> Path:
                 CREATE INDEX IF NOT EXISTS idx_leads_niche ON leads(niche);
                 CREATE INDEX IF NOT EXISTS idx_leads_webhook_status ON leads(webhook_status);
                 CREATE INDEX IF NOT EXISTS idx_leads_call_id ON leads(call_id);
+                CREATE INDEX IF NOT EXISTS idx_clients_active ON clients(is_active);
                 """
             )
-            # Migrate pre-source schemas: add leads.source if the column is missing.
+            # Migrate pre-source / pre-client_id schemas without dropping data.
             cols = [row[1] for row in conn.execute("PRAGMA table_info(leads)").fetchall()]
             if "source" not in cols:
                 conn.execute(
                     "ALTER TABLE leads ADD COLUMN source TEXT NOT NULL DEFAULT 'voice'"
                 )
+            if "client_id" not in cols:
+                conn.execute("ALTER TABLE leads ADD COLUMN client_id TEXT")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_leads_client_id ON leads(client_id)")
             # Seed missing settings keys from .env/defaults without overwriting user edits.
             for key, val in defaults.items():
                 conn.execute(
@@ -184,6 +219,7 @@ def init_db(db_path: Path | None = None) -> Path:
         finally:
             conn.close()
 
+    invalidate_client_origins_cache(db_path=target)
     return target
 
 
@@ -634,6 +670,7 @@ def save_lead(
     lead_status: str = "new",
     webhook_status: str = "not_configured",
     source: str = "voice",
+    client_id: str | None = None,
     lead_id: str | None = None,
     created_at: str | None = None,
     db_path: Path | None = None,
@@ -651,6 +688,7 @@ def save_lead(
 
     lid = (lead_id or "").strip() or str(uuid.uuid4())
     ts = created_at or utc_now_iso()
+    norm_client_id = (client_id or "").strip().lower() or None
     record = {
         "id": lid,
         "call_id": call_id,
@@ -663,6 +701,7 @@ def save_lead(
         "preferred_slot": (preferred_slot or "").strip(),
         "notes": (notes or "").strip(),
         "source": (source or "voice").strip() or "voice",
+        "client_id": norm_client_id,
         "lead_status": lead_status,
         "webhook_status": webhook_status,
         "webhook_http_code": None,
@@ -677,10 +716,10 @@ def save_lead(
                 """
                 INSERT INTO leads (
                     id, call_id, niche, business_name, language,
-                    name, phone, requirement, preferred_slot, notes, source,
+                    name, phone, requirement, preferred_slot, notes, source, client_id,
                     lead_status, webhook_status, webhook_http_code, webhook_response,
                     created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
                 """,
                 (
                     record["id"],
@@ -694,6 +733,7 @@ def save_lead(
                     record["preferred_slot"],
                     record["notes"],
                     record["source"],
+                    record["client_id"],
                     record["lead_status"],
                     record["webhook_status"],
                     record["created_at"],
@@ -848,6 +888,266 @@ def update_lead_webhook(
 
 
 # ---------------------------------------------------------------------------
+# Clients helpers (Multi-Client 1-Click Onboarding)
+# ---------------------------------------------------------------------------
+_CLIENT_UPDATABLE_FIELDS = frozenset(
+    {
+        "business_name",
+        "niche",
+        "allowed_origins",
+        "system_prompt",
+        "brand_color",
+        "default_language",
+        "max_seconds",
+        "mode",
+        "webhook_url",
+        "is_active",
+    }
+)
+
+
+def _normalize_client_row(row: sqlite3.Row) -> dict[str, Any]:
+    data = dict(row)
+    data["max_seconds"] = int(data.get("max_seconds") or 60)
+    data["is_active"] = 1 if data.get("is_active") else 0
+    if "lead_count" in data:
+        data["lead_count"] = int(data.get("lead_count") or 0)
+    return data
+
+
+def client_slug_exists(slug: str, *, db_path: Path | None = None) -> bool:
+    """Return True if a client with ``slug`` already exists."""
+    norm = (slug or "").strip().lower()
+    if not norm:
+        return False
+    conn = _connect(db_path)
+    try:
+        row = conn.execute("SELECT 1 FROM clients WHERE slug = ?", (norm,)).fetchone()
+        return row is not None
+    finally:
+        conn.close()
+
+
+def create_client(
+    *,
+    slug: str,
+    business_name: str,
+    niche: str = "dental_clinic",
+    allowed_origins: str = "",
+    system_prompt: str = "",
+    brand_color: str = "#6366f1",
+    default_language: str = "hi-IN",
+    max_seconds: int = 60,
+    mode: str = "both",
+    webhook_url: str = "",
+    is_active: int = 1,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Insert a new client row and invalidate the cached active origin list."""
+    norm_mode = (mode or "both").strip().lower()
+    if norm_mode not in VALID_CLIENT_MODES:
+        raise ValueError(f"Invalid mode '{mode}'. Must be one of {sorted(VALID_CLIENT_MODES)}.")
+    norm_slug = (slug or "").strip().lower()
+    active_val = 1 if is_active else 0
+    now = utc_now_iso()
+    target = Path(db_path) if db_path is not None else DB_PATH
+
+    with _WRITE_LOCK:
+        conn = _connect(target)
+        try:
+            conn.execute(
+                """
+                INSERT INTO clients (
+                    slug, business_name, niche, allowed_origins, system_prompt,
+                    brand_color, default_language, max_seconds, mode,
+                    webhook_url, is_active, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    norm_slug,
+                    business_name.strip(),
+                    (niche or "dental_clinic").strip().lower(),
+                    (allowed_origins or "").strip(),
+                    system_prompt or "",
+                    (brand_color or "#6366f1").strip().lower(),
+                    (default_language or DEFAULT_LANGUAGE).strip(),
+                    int(max_seconds),
+                    norm_mode,
+                    (webhook_url or "").strip(),
+                    active_val,
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    invalidate_client_origins_cache(db_path=target)
+    created = get_client(norm_slug, db_path=target)
+    assert created is not None
+    return created
+
+
+def get_client(slug: str | None, *, db_path: Path | None = None) -> dict[str, Any] | None:
+    """Fetch a single client record by slug (case-insensitive), with lead_count."""
+    norm = (slug or "").strip().lower()
+    if not norm:
+        return None
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            """
+            SELECT c.*,
+                   COALESCE((SELECT COUNT(*) FROM leads l WHERE l.client_id = c.slug), 0) AS lead_count
+            FROM clients c
+            WHERE c.slug = ?
+            """,
+            (norm,),
+        ).fetchone()
+        return _normalize_client_row(row) if row is not None else None
+    finally:
+        conn.close()
+
+
+def list_clients(*, db_path: Path | None = None) -> list[dict[str, Any]]:
+    """Return all clients (newest first) with per-client ``lead_count``."""
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT c.*,
+                   COALESCE(lc.cnt, 0) AS lead_count
+            FROM clients c
+            LEFT JOIN (
+                SELECT client_id, COUNT(*) AS cnt
+                FROM leads
+                WHERE client_id IS NOT NULL AND client_id != ''
+                GROUP BY client_id
+            ) lc ON lc.client_id = c.slug
+            ORDER BY c.created_at DESC, c.rowid DESC
+            """
+        ).fetchall()
+        return [_normalize_client_row(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def update_client(
+    slug: str,
+    updates: dict[str, Any],
+    *,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Partially update an existing client and invalidate the origin cache."""
+    norm = (slug or "").strip().lower()
+    if not norm:
+        return None
+    filtered: dict[str, Any] = {}
+    for key, val in updates.items():
+        if key not in _CLIENT_UPDATABLE_FIELDS:
+            continue
+        if key == "mode":
+            m = str(val or "").strip().lower()
+            if m not in VALID_CLIENT_MODES:
+                raise ValueError(f"Invalid mode '{val}'. Must be one of {sorted(VALID_CLIENT_MODES)}.")
+            filtered[key] = m
+        elif key == "is_active":
+            filtered[key] = 1 if val else 0
+        elif key == "max_seconds":
+            filtered[key] = int(val)
+        elif key in {"niche", "brand_color"}:
+            filtered[key] = str(val or "").strip().lower()
+        elif key == "system_prompt":
+            filtered[key] = "" if val is None else str(val)
+        else:
+            filtered[key] = "" if val is None else str(val).strip()
+
+    target = Path(db_path) if db_path is not None else DB_PATH
+    if not filtered:
+        return get_client(norm, db_path=target)
+
+    filtered["updated_at"] = utc_now_iso()
+    assignments = ", ".join(f"{col} = ?" for col in filtered)
+    params = list(filtered.values()) + [norm]
+
+    with _WRITE_LOCK:
+        conn = _connect(target)
+        try:
+            cur = conn.execute(
+                f"UPDATE clients SET {assignments} WHERE slug = ?",
+                params,
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                return None
+        finally:
+            conn.close()
+
+    invalidate_client_origins_cache(db_path=target)
+    return get_client(norm, db_path=target)
+
+
+def delete_client(slug: str, *, db_path: Path | None = None) -> bool:
+    """Delete a client row by slug and invalidate the origin cache."""
+    norm = (slug or "").strip().lower()
+    if not norm:
+        return False
+    target = Path(db_path) if db_path is not None else DB_PATH
+    with _WRITE_LOCK:
+        conn = _connect(target)
+        try:
+            cur = conn.execute("DELETE FROM clients WHERE slug = ?", (norm,))
+            conn.commit()
+            deleted = cur.rowcount > 0
+        finally:
+            conn.close()
+    if deleted:
+        invalidate_client_origins_cache(db_path=target)
+    return deleted
+
+
+def get_active_client_origins(*, db_path: Path | None = None) -> list[str]:
+    """Return cached comma-split origins from all active clients (``is_active=1``).
+
+    Cache is invalidated immediately on client create/update/delete or
+    :func:`init_db`.
+    """
+    target = Path(db_path) if db_path is not None else DB_PATH
+    cache_key = str(target.resolve())
+    with _ORIGINS_CACHE_LOCK:
+        cached = _ACTIVE_CLIENT_ORIGINS_CACHE.get(cache_key)
+        if cached is not None:
+            return list(cached)
+
+    origins: list[str] = []
+    seen: set[str] = set()
+    try:
+        conn = _connect(target)
+        try:
+            rows = conn.execute(
+                "SELECT allowed_origins FROM clients WHERE is_active = 1 AND allowed_origins != ''"
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.OperationalError:
+        # Table may not exist yet before init_db runs (fail closed with empty list).
+        return []
+
+    for row in rows:
+        raw = str(row["allowed_origins"] or "")
+        for part in raw.split(","):
+            origin = part.strip().rstrip("/").lower()
+            if origin and origin != "*" and origin not in seen:
+                seen.add(origin)
+                origins.append(origin)
+
+    with _ORIGINS_CACHE_LOCK:
+        _ACTIVE_CLIENT_ORIGINS_CACHE[cache_key] = tuple(origins)
+    return origins
+
+
+# ---------------------------------------------------------------------------
 # Dashboard KPIs
 # ---------------------------------------------------------------------------
 def get_dashboard_stats(*, db_path: Path | None = None) -> dict[str, Any]:
@@ -998,15 +1298,21 @@ __all__ = [
     "SETTING_KEYS",
     "VALID_CALL_STATUSES",
     "VALID_CHANNELS",
+    "VALID_CLIENT_MODES",
     "VALID_LEAD_STATUSES",
     "VALID_WEBHOOK_STATUSES",
     "append_call_message",
     "call_exists",
+    "client_slug_exists",
     "complete_call",
     "create_call",
+    "create_client",
     "create_session",
+    "delete_client",
     "delete_session",
+    "get_active_client_origins",
     "get_call",
+    "get_client",
     "get_dashboard_stats",
     "get_lead",
     "get_public_settings",
@@ -1014,12 +1320,15 @@ __all__ = [
     "get_session",
     "get_setting",
     "init_db",
+    "invalidate_client_origins_cache",
     "link_call_lead",
     "list_all_leads",
     "list_calls",
+    "list_clients",
     "list_leads",
     "purge_expired_sessions",
     "save_lead",
+    "update_client",
     "update_lead_status",
     "update_lead_webhook",
     "update_settings",

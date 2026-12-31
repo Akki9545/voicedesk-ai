@@ -349,19 +349,33 @@ def widget_record_session(client_ip: str) -> tuple[bool, str]:
         return True, ""
 
 
-def widget_issue_token(client_ip: str, origin: str) -> str:
-    """Mint a single-use, HMAC-signed widget call token bound to (ip, origin)."""
+def widget_issue_token(client_ip: str, origin: str, *, client_id: str | None = None) -> str:
+    """Mint a single-use, HMAC-signed widget call token bound to (ip, origin[, client_id])."""
     ts = time.time()
     nonce = secrets.token_urlsafe(16)
     payload = f"{nonce}|{client_ip}|{origin}|{ts:.6f}"
     sig = _widget_hmac(payload)
     token = f"{payload}.{sig}"
+    norm_client_id = (client_id or "").strip().lower() or None
     with _widget_token_lock:
-        _widget_tokens[token] = {"ip": client_ip, "origin": origin, "ts": ts, "consumed": False}
+        _widget_tokens[token] = {
+            "ip": client_ip,
+            "origin": origin,
+            "ts": ts,
+            "consumed": False,
+            "client_id": norm_client_id,
+        }
         # Bound memory: drop tokens older than their TTL.
         for stale in [t for t, e in _widget_tokens.items() if (ts - e["ts"]) > WIDGET_TOKEN_TTL_SEC * 2]:
             _widget_tokens.pop(stale, None)
     return token
+
+
+def widget_token_client_id(token: str) -> str | None:
+    """Return the ``client_id`` bound to an unconsumed/issued widget token, if any."""
+    with _widget_token_lock:
+        entry = _widget_tokens.get(token)
+        return entry.get("client_id") if entry else None
 
 
 def widget_validate_token(token: str, *, client_ip: str, origin: str | None = None) -> tuple[bool, str]:
@@ -497,13 +511,15 @@ def widget_create_chat_session(
     niche: str,
     language: str,
     call_id: str | None = None,
+    client_id: str | None = None,
 ) -> str:
-    """Mint a signed widget chat session token bound to (ip, origin)."""
+    """Mint a signed widget chat session token bound to (ip, origin[, client_id])."""
     now = time.time()
     nonce = secrets.token_urlsafe(16)
     payload = f"chat|{nonce}|{client_ip}|{origin}|{now:.6f}"
     sig = _widget_hmac(payload)
     token = f"{payload}.{sig}"
+    norm_client_id = (client_id or "").strip().lower() or None
     with _widget_token_lock:
         _prune_widget_chat_sessions(now)
         _widget_chat_sessions[token] = {
@@ -512,6 +528,7 @@ def widget_create_chat_session(
             "niche": niche,
             "language": language,
             "call_id": call_id,
+            "client_id": norm_client_id,
             "history": [],
             "created_ts": now,
             "updated_ts": now,
@@ -570,6 +587,7 @@ def widget_get_chat_session(
                 "niche": entry["niche"],
                 "language": entry["language"],
                 "call_id": entry["call_id"],
+                "client_id": entry.get("client_id"),
                 "history": [dict(t) for t in entry["history"]],
             },
             "",
@@ -840,5 +858,6 @@ __all__ = [
     "widget_record_chat_message",
     "widget_record_session",
     "widget_release_session",
+    "widget_token_client_id",
     "widget_validate_token",
 ]
