@@ -314,12 +314,13 @@ class TestAdminSurface(WidgetBase):
         self.assertIn("frame-ancestors 'none'", r.headers.get("content-security-policy", ""))
 
     def test_widget_frame_only_frameable_by_allowed_origins(self):
-        r = self.client.get("/widget-frame")
+        r = self.client.get("/widget-frame", follow_redirects=False)
         self.assertEqual(r.status_code, 200)
         csp = r.headers.get("content-security-policy", "")
         self.assertIn("frame-ancestors", csp)
-        # Only the allowed origins appear; 'none' is NOT the only value.
-        self.assertIn("'https://example.com'", csp)
+        # Only the allowed origins appear as bare (unquoted) CSP source origins.
+        self.assertIn("https://example.com", csp)
+        self.assertNotIn("'https://example.com'", csp)
 
 
 # ---------------------------------------------------------------------------
@@ -336,18 +337,19 @@ class TestFramingHeaders(WidgetBase):
         return r.headers.get("content-security-policy", "")
 
     def test_widget_frame_no_deny_header(self):
-        r = self.client.get("/widget-frame")
+        r = self.client.get("/widget-frame", follow_redirects=False)
         self.assertEqual(r.status_code, 200)
-        xfo = r.headers.get("x-frame-options")
-        self.assertNotEqual(xfo, "DENY", "/widget-frame must not send X-Frame-Options: DENY")
+        self.assertNotIn("x-frame-options", {k.lower() for k in r.headers.keys()})
 
     def test_widget_frame_has_configured_frame_ancestors(self):
         csp = self._widget_frame_csp()
         self.assertIn("frame-ancestors", csp)
-        # 'self' plus the configured allowed origins (trailing-slash-stripped).
+        # 'self' plus bare (unquoted) configured allowed origins (trailing-slash-stripped).
         self.assertIn("'self'", csp)
-        self.assertIn("'https://example.com'", csp)
-        self.assertIn("'https://www.example.com'", csp)
+        self.assertIn("https://example.com", csp)
+        self.assertIn("https://www.example.com", csp)
+        self.assertNotIn("'https://example.com'", csp)
+        self.assertNotIn("'https://www.example.com'", csp)
         # The wildcard is never emitted.
         self.assertNotIn("frame-ancestors *", csp)
         self.assertNotIn("frame-ancestors 'none'", csp)
@@ -362,7 +364,7 @@ class TestFramingHeaders(WidgetBase):
 
             get_settings.cache_clear()
             csp = self._widget_frame_csp()
-            self.assertIn("frame-ancestors 'self' 'https://example.com' 'https://www.example.com'", csp)
+            self.assertIn("frame-ancestors 'self' https://example.com https://www.example.com", csp)
         finally:
             if saved is not None:
                 os.environ["WIDGET_ALLOWED_ORIGINS"] = saved
@@ -370,6 +372,35 @@ class TestFramingHeaders(WidgetBase):
                 os.environ.pop("WIDGET_ALLOWED_ORIGINS", None)
             os.environ["WIDGET_ALLOWED_ORIGINS"] = _ENV_OVERRIDES["WIDGET_ALLOWED_ORIGINS"]
             get_settings.cache_clear()
+
+    def test_widget_frame_allowed_origins_env_regression(self):
+        # Regression: unauthenticated GET /widget-frame through the full app
+        # must return 200 (no redirect), omit X-Frame-Options, and emit valid
+        # unquoted frame-ancestors straight from os.getenv("WIDGET_ALLOWED_ORIGINS")
+        # even when trailing commas/spaces exist and without clearing caches.
+        saved = os.environ.get("WIDGET_ALLOWED_ORIGINS")
+        os.environ["WIDGET_ALLOWED_ORIGINS"] = (
+            "https://clinic.softwarepro.online, https://softwarepro.online,"
+        )
+        try:
+            r = self.client.get("/widget-frame", follow_redirects=False)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertNotIn("x-frame-options", {k.lower() for k in r.headers.keys()})
+            csp = r.headers.get("content-security-policy", "")
+            self.assertIn(
+                "frame-ancestors 'self' https://clinic.softwarepro.online https://softwarepro.online",
+                csp,
+            )
+            self.assertNotIn("'https://clinic.softwarepro.online'", csp)
+            self.assertNotIn("'https://softwarepro.online'", csp)
+            self.assertIn("https://challenges.cloudflare.com", csp)
+            self.assertIn("wss:", csp)
+            self.assertIn("https:", csp)
+        finally:
+            if saved is not None:
+                os.environ["WIDGET_ALLOWED_ORIGINS"] = saved
+            else:
+                os.environ.pop("WIDGET_ALLOWED_ORIGINS", None)
 
     def test_login_still_deny(self):
         r = self.client.get("/login", follow_redirects=False)
@@ -501,17 +532,17 @@ class TestWidgetScriptOrigin(WidgetBase):
             get_settings.cache_clear()
 
     def test_widget_frame_framing_headers_on_prod_host(self):
-        r = self.client.get("/widget-frame", headers=self._HEADERS)
+        r = self.client.get("/widget-frame", headers=self._HEADERS, follow_redirects=False)
         self.assertEqual(r.status_code, 200, r.text)
-        # /widget-frame must NOT send X-Frame-Options: DENY (that would
-        # block the legitimate cross-site embed).
-        self.assertNotEqual(r.headers.get("x-frame-options"), "DENY")
+        # /widget-frame must NOT send X-Frame-Options (that would block the
+        # legitimate cross-site embed).
+        self.assertNotIn("x-frame-options", {k.lower() for k in r.headers.keys()})
         csp = r.headers.get("content-security-policy", "")
-        # Valid frame-ancestors: 'self' + the allowed (trailing-slash-stripped)
-        # widget origins — never '*', never 'none'.
-        self.assertIn("frame-ancestors 'self'", csp)
-        self.assertIn("'https://example.com'", csp)
-        self.assertIn("'https://www.example.com'", csp)
+        # Valid unquoted frame-ancestors: 'self' + the allowed
+        # (trailing-slash-stripped) widget origins — never '*', never 'none'.
+        self.assertIn("frame-ancestors 'self' https://example.com https://www.example.com", csp)
+        self.assertNotIn("'https://example.com'", csp)
+        self.assertNotIn("'https://www.example.com'", csp)
         self.assertNotIn("frame-ancestors 'none'", csp)
         self.assertNotIn("frame-ancestors *", csp)
         # connect-src allows the widget's own websocket + config fetch.

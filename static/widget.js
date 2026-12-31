@@ -69,11 +69,12 @@
   }
 
   const root = resolveRoot();
-  const frameSrc =
-    root + '/widget-frame' +
-    (cfg.niche ? `?niche=${encodeURIComponent(cfg.niche)}` : '') +
-    (cfg.business ? `&business=${encodeURIComponent(cfg.business)}` : '') +
-    (cfg.language ? `&language=${encodeURIComponent(cfg.language)}` : '');
+  const frameParams = new URLSearchParams();
+  if (cfg.niche) frameParams.set('niche', cfg.niche);
+  if (cfg.business) frameParams.set('business', cfg.business);
+  if (cfg.language) frameParams.set('language', cfg.language);
+  const frameQuery = frameParams.toString();
+  const frameSrc = root + '/widget-frame' + (frameQuery ? `?${frameQuery}` : '');
 
   // ---- Floating button in a Shadow DOM (isolates host-page CSS) ----------
   const host = document.createElement('div');

@@ -217,40 +217,53 @@ _SECURITY_HEADERS = {
 }
 
 
-def _widget_frame_csp(allowed_origins: set[str], *, turnstile: bool = False) -> str:
+def _widget_frame_allowed_origins() -> list[str]:
+    """Parse ``WIDGET_ALLOWED_ORIGINS`` live from ``os.getenv``.
+
+    Splits on commas, strips whitespace and trailing slashes, ignores empty
+    entries (and bare ``*`` wildcards), and deduplicates while preserving
+    order.
+    """
+    raw = os.getenv("WIDGET_ALLOWED_ORIGINS", "")
+    origins: list[str] = []
+    seen: set[str] = set()
+    for part in raw.split(","):
+        origin = part.strip().rstrip("/")
+        if not origin or origin == "*" or origin in seen:
+            continue
+        seen.add(origin)
+        origins.append(origin)
+    return origins
+
+
+def _widget_frame_csp(allowed_origins: list[str] | set[str]) -> str:
     """CSP for the public ``/widget-frame`` document.
 
     The frame may only be opened by the allowed embedding sites: the
-    ``frame-ancestors`` directive is built from the normalized
-    ``WIDGET_ALLOWED_ORIGINS`` (whitespace and trailing slashes already stripped
-    by ``Settings.widget_allowed_origin_set``) plus ``'self'``, and never uses
-    ``*``. ``https://challenges.cloudflare.com`` is permitted in ``script-src``
-    / ``frame-src`` (and ``img-src`` / ``connect-src``) only when Cloudflare
-    Turnstile is enabled, so the default widget stays tight. ``connect-src``
-    keeps ``'self'`` plus the ``wss:`` / ``https:`` schemes the widget's own
-    websocket + config fetch use.
+    ``frame-ancestors`` directive is built from normalized
+    ``WIDGET_ALLOWED_ORIGINS`` plus ``'self'`` using bare (unquoted) origin
+    URLs per CSP3 — wrapping an origin in single quotes makes browsers ignore
+    it and fall back to ``'self'``. Never emits ``*``. Keeps
+    ``https://challenges.cloudflare.com`` allowed for Turnstile and ``wss:`` /
+    ``https:`` allowed in ``connect-src``.
     """
-    # ``'self'`` plus each allowed embedding origin, quoted as a CSP source
-    # expression. Bare URLs are never quoted keywords, so wrapping them in
-    # single quotes is the canonical form and matches how ``'none'`` reads.
-    ancestors = ["'self'"] + [f"'{o}'" for o in sorted(allowed_origins)]
-    script_src = ["'self'", "'unsafe-inline'"]
-    img_src = ["'self'", "data:"]
-    frame_src = ["'self'"]
-    connect_src = ["'self'", "wss:", "https:"]
-    if turnstile:
-        cf = "https://challenges.cloudflare.com"
-        script_src.append(cf)
-        frame_src.append(cf)
-        img_src.append(cf)
-        connect_src.append(cf)
+    ordered = (
+        allowed_origins if isinstance(allowed_origins, list) else sorted(allowed_origins)
+    )
+    cleaned = [
+        cleaned_o
+        for o in ordered
+        if (cleaned_o := o.strip().rstrip("/")) and cleaned_o != "*"
+    ]
+    ancestors = ["'self'"] + cleaned
+    cf = "https://challenges.cloudflare.com"
     return (
         "default-src 'self'; "
-        f"script-src {' '.join(script_src)}; "
+        f"script-src 'self' 'unsafe-inline' {cf}; "
         "style-src 'self' 'unsafe-inline'; "
-        f"img-src {' '.join(img_src)}; "
-        f"connect-src {' '.join(connect_src)}; "
-        f"frame-src {' '.join(frame_src)}; "
+        f"img-src 'self' data: {cf}; "
+        f"connect-src 'self' wss: https: {cf}; "
+        f"frame-src 'self' {cf}; "
         f"frame-ancestors {' '.join(ancestors)}; "
         "object-src 'none'; "
         "base-uri 'self'; "
@@ -295,13 +308,15 @@ async def security_headers_middleware(request: Request, call_next):
         # the CSP frame-ancestors, and a static X-Frame-Options: DENY would
         # break the legitimate embed.
         if path == "/widget-frame":
-            # Use the dynamic frame-ancestors CSP (never '*'); set it first so
-            # the generic loop below does not overwrite it with the global one.
-            # Cloudflare is only permitted when Turnstile is actually configured.
-            response.headers["Content-Security-Policy"] = _widget_frame_csp(
-                allowed_origins,
-                turnstile=get_settings().widget_turnstile_enabled,
-            )
+            # Never set X-Frame-Options on /widget-frame and never overwrite a
+            # Content-Security-Policy header already built by the route handler.
+            # Set the dynamic frame-ancestors CSP only as a fallback if absent.
+            if "x-frame-options" in response.headers:
+                del response.headers["x-frame-options"]
+            if "content-security-policy" not in response.headers:
+                response.headers["Content-Security-Policy"] = _widget_frame_csp(
+                    _widget_frame_allowed_origins()
+                )
             for header, value in _SECURITY_HEADERS.items():
                 if header in ("X-Frame-Options", "Content-Security-Policy"):
                     continue  # allow framing via the dynamic CSP above
@@ -1051,14 +1066,19 @@ async def ws_voice(websocket: WebSocket) -> None:
 # ---------------------------------------------------------------------------
 @app.get("/widget-frame", response_model=None, include_in_schema=False)
 async def widget_frame() -> FileResponse:
-    """Serve the sandboxed iframe UI for the public embedded widget.
+    """Serve the iframe UI for the public embedded widget.
 
-    Public (no admin session). The security-header middleware sets a dynamic
-    ``Content-Security-Policy: frame-ancestors`` here so the document may only
-    be framed by origins in ``WIDGET_ALLOWED_ORIGINS`` — and keeps
-    ``X-Frame-Options: DENY`` on every other admin page.
+    Public (no admin session). Builds ``Content-Security-Policy`` with
+    unquoted ``frame-ancestors 'self' <origins>`` straight from
+    ``os.getenv("WIDGET_ALLOWED_ORIGINS")`` so the document may only be framed
+    by allowed origins — while ``X-Frame-Options: DENY`` stays on ``/``,
+    ``/login``, and all admin pages.
     """
-    return FileResponse(_STATIC_DIR / "widget-frame.html")
+    csp = _widget_frame_csp(_widget_frame_allowed_origins())
+    return FileResponse(
+        _STATIC_DIR / "widget-frame.html",
+        headers={"Content-Security-Policy": csp},
+    )
 
 
 _WIDGET_JS_PLACEHOLDER = '"__WIDGET_SERVER_ORIGIN__"'
