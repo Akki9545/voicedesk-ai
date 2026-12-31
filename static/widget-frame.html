@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
   <title>AI Voice Widget</title>
   <style>
     :root {
@@ -22,17 +22,29 @@
       --shadow: 0 10px 30px -12px rgba(15, 23, 42, .18);
     }
     *, *::before, *::after { box-sizing: border-box; }
-    html, body { margin: 0; height: 100%; font-family: var(--font); color: var(--text); background: var(--bg); -webkit-font-smoothing: antialiased; }
-    body { display: flex; flex-direction: column; position: relative; }
+    html, body {
+      margin: 0; padding: 0; width: 100%;
+      height: 100%; height: 100dvh;
+      display: flex; flex-direction: column; overflow: hidden;
+      font-family: var(--font); color: var(--text); background: var(--bg);
+      -webkit-font-smoothing: antialiased;
+    }
+    body { position: relative; }
+    .wf-root {
+      width: 100%; height: 100%; height: 100dvh;
+      flex: 1 1 auto; min-height: 0;
+      display: flex; flex-direction: column; overflow: hidden;
+      background: var(--bg);
+    }
 
     .wf-header {
-      padding: 10px 16px;
+      padding: 10px 14px 10px 16px;
       background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 60%, var(--accent-3) 100%);
       color: #fff;
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
       flex-shrink: 0;
     }
-    .wf-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .wf-brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
     .wf-avatar {
       width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
       background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.32);
@@ -40,10 +52,27 @@
     }
     .wf-title { margin: 0; font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .wf-sub { margin: 1px 0 0; font-size: 10.5px; opacity: .9; }
+    .wf-close-btn {
+      width: 32px; height: 32px; border-radius: 50%; flex-shrink: 0; padding: 0;
+      border: 1px solid rgba(255,255,255,.28); background: rgba(255,255,255,.16);
+      color: #fff; display: grid; place-items: center; cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+      transition: background .15s ease, transform .12s ease;
+    }
+    .wf-close-btn:hover { background: rgba(255,255,255,.28); }
+    .wf-close-btn:active { transform: scale(.92); }
+    .wf-close-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+    .wf-controls {
+      padding: 8px 14px 6px;
+      display: flex; flex-direction: column; gap: 7px;
+      flex-shrink: 0;
+      background: var(--bg);
+    }
 
     .wf-body {
-      flex: 1; padding: 9px 16px 10px; display: flex; flex-direction: column; gap: 7px;
-      min-height: 0; overflow-y: auto; overflow-x: hidden;
+      flex: 1; padding: 2px 14px 8px; display: flex; flex-direction: column; gap: 7px;
+      min-height: 0; overflow: hidden;
     }
 
     /* Segmented Voice | Chat mode toggle */
@@ -70,7 +99,10 @@
 
     .mode-panel {
       flex: 1; display: flex; flex-direction: column; gap: 7px; min-height: 0;
+      overflow-y: auto; overflow-x: hidden;
+      -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
     }
+    #chatPanel { overflow: hidden; }
     .mode-panel[hidden] { display: none !important; }
 
     /* Language selector (pre-call) */
@@ -303,7 +335,7 @@
     .banner {
       font-size: 11.5px; line-height: 1.4; padding: 8px 10px; border-radius: 10px;
       border: 1px solid var(--border); background: #f8fafc; color: var(--text-2);
-      flex-shrink: 0;
+      flex-shrink: 0; max-height: 88px; overflow-y: auto;
     }
     .banner.err { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
     .banner.ok { background: #f0fdf4; border-color: #bbf7d0; color: #15803d; }
@@ -328,6 +360,7 @@
     /* Chat mode */
     .chat-messages {
       flex: 1; min-height: 0; overflow-y: auto;
+      -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
       display: flex; flex-direction: column; gap: 8px;
       padding: 4px 2px 6px; scroll-behavior: smooth;
     }
@@ -384,6 +417,36 @@
       font-size: 10.5px; color: var(--text-3); flex-shrink: 0;
     }
 
+    @media (max-width: 640px) {
+      .wf-header { padding: 10px 12px 10px 14px; }
+      .wf-close-btn { width: 36px; height: 36px; }
+      .wf-controls { padding: 8px 12px 6px; gap: 6px; }
+      .wf-body { padding: 2px 12px 8px; gap: 6px; }
+      .mode-tab { padding: 7px 10px; font-size: 13px; }
+      .lang-select { font-size: 16px; padding: 6px 10px; }
+      .chat-input { font-size: 16px; padding: 9px 13px; }
+      .chat-send-btn { width: 38px; height: 38px; }
+      .chat-form { padding-top: 6px; }
+      .stage {
+        flex: 0 0 auto; justify-content: flex-start;
+        padding: 14px 0 10px; gap: 8px; min-height: 0;
+      }
+      .captions { flex: 1 1 110px; height: auto; min-height: 96px; }
+      .wf-footer { padding: 6px 12px; }
+    }
+    @media (max-height: 560px) {
+      .wf-header { padding: 8px 12px; }
+      .wf-controls { padding: 6px 12px 4px; gap: 5px; }
+      .wf-body { padding: 2px 12px 6px; gap: 5px; }
+      .stage { padding: 6px 0 4px; gap: 6px; min-height: 0; }
+      .orb-shell { width: 92px; height: 92px; }
+      .orb-btn { width: 68px; height: 68px; }
+      .orb-wave { height: 30px; gap: 4px; }
+      .wbar { width: 4px; }
+      .call-actions button { padding: 7px 18px; }
+      .wf-footer { padding: 5px 12px; }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       .ts-spinner, .orb-ring, .orb-aura, .orb-sheen, .wbar, .chat-typing span { animation: none !important; }
       .orb-btn { transform: none !important; }
@@ -391,103 +454,112 @@
   </style>
 </head>
 <body>
-  <header class="wf-header">
-    <div class="wf-brand">
-      <div class="wf-avatar" id="wfAvatar">AI</div>
-      <div style="min-width:0;">
-        <h1 class="wf-title" id="wfTitle">Talk to AI Receptionist</h1>
-        <p class="wf-sub" id="wfSub">Instant AI Receptionist &middot; live voice</p>
+  <div class="wf-root" id="wfRoot">
+    <header class="wf-header">
+      <div class="wf-brand">
+        <div class="wf-avatar" id="wfAvatar">AI</div>
+        <div style="min-width:0;">
+          <h1 class="wf-title" id="wfTitle">Talk to AI Receptionist</h1>
+          <p class="wf-sub" id="wfSub">Instant AI Receptionist &middot; live voice</p>
+        </div>
       </div>
-    </div>
-  </header>
-
-  <div class="wf-body">
-    <div class="mode-tabs" role="tablist" aria-label="Conversation mode">
-      <button type="button" class="mode-tab active" id="tabVoice" role="tab" aria-selected="true" aria-controls="voicePanel" tabindex="0">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
-        <span>Voice</span>
+      <button type="button" class="wf-close-btn" id="closeWidgetBtn" aria-label="Close widget" title="Close">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
       </button>
-      <button type="button" class="mode-tab" id="tabChat" role="tab" aria-selected="false" aria-controls="chatPanel" tabindex="-1">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/></svg>
-        <span>Chat</span>
-      </button>
-    </div>
+    </header>
 
-    <div class="lang-row">
-      <label for="langSelect">Language</label>
-      <select id="langSelect" class="lang-select">
-        <option value="hi-IN">Hindi (हिंदी)</option>
-        <option value="mr-IN">Marathi (मराठी)</option>
-        <option value="en-IN">English</option>
-      </select>
-    </div>
-
-    <div class="ts-pill hidden" id="turnstilePill" role="status" aria-live="polite">
-      <span class="ts-spinner" aria-hidden="true"></span>
-      <span id="turnstilePillText">Securing AI line...</span>
-    </div>
-
-    <div class="mode-panel" id="voicePanel" role="tabpanel" aria-labelledby="tabVoice">
-      <div class="stage" id="stage" data-state="idle">
-        <div class="orb-shell" id="orbShell">
-          <span class="orb-ring r1" aria-hidden="true"></span>
-          <span class="orb-ring r2" aria-hidden="true"></span>
-          <span class="orb-aura" aria-hidden="true"></span>
-          <button type="button" class="orb-btn" id="micBtn" aria-label="Start voice call">
-            <span class="orb-sheen" aria-hidden="true"></span>
-            <span class="orb-wave" id="orbWave" aria-hidden="true">
-              <span class="wbar" data-bar="0"></span>
-              <span class="wbar" data-bar="1"></span>
-              <span class="wbar" data-bar="2"></span>
-              <span class="wbar" data-bar="3"></span>
-              <span class="wbar" data-bar="4"></span>
-            </span>
-          </button>
-        </div>
-
-        <div class="status-line">
-          <span id="statusText">Tap Start to talk to our AI</span>
-          <small id="statusHint">Free __WIDGET_MAX_SECONDS__-second AI voice call — ask anything, book anything.</small>
-        </div>
-
-        <span class="timer-pill hidden" id="timerPill">
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
-          <span id="timerText">__WIDGET_MAX_TIMER__</span>
-        </span>
-
-        <div class="call-actions">
-          <button type="button" id="startCallBtn">Start Call</button>
-          <button type="button" id="endCallBtn" hidden>
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>
-            <span>End Call</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="captions hidden" id="captions" aria-live="polite">
-        <div class="cap-empty" id="capEmpty">Live captions will appear here during the call.</div>
-      </div>
-    </div>
-
-    <div class="mode-panel" id="chatPanel" role="tabpanel" aria-labelledby="tabChat" hidden>
-      <div class="chat-messages" id="chatMessages" aria-live="polite">
-        <div class="chat-empty" id="chatEmpty">Ask about timings, pricing, or book an appointment — in Hindi, Marathi, or English.</div>
-      </div>
-      <form class="chat-form" id="chatForm">
-        <input type="text" id="chatInput" class="chat-input" placeholder="Type your message..." maxlength="2000" autocomplete="off" aria-label="Type your message" />
-        <button type="submit" id="chatSendBtn" class="chat-send-btn" aria-label="Send message">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+    <div class="wf-controls">
+      <div class="mode-tabs" role="tablist" aria-label="Conversation mode">
+        <button type="button" class="mode-tab active" id="tabVoice" role="tab" aria-selected="true" aria-controls="voicePanel" tabindex="0">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+          <span>Voice</span>
         </button>
-      </form>
+        <button type="button" class="mode-tab" id="tabChat" role="tab" aria-selected="false" aria-controls="chatPanel" tabindex="-1">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/></svg>
+          <span>Chat</span>
+        </button>
+      </div>
+
+      <div class="lang-row">
+        <label for="langSelect">Language</label>
+        <select id="langSelect" class="lang-select">
+          <option value="hi-IN">Hindi (हिंदी)</option>
+          <option value="mr-IN">Marathi (मराठी)</option>
+          <option value="en-IN">English</option>
+        </select>
+      </div>
+
+      <div class="ts-pill hidden" id="turnstilePill" role="status" aria-live="polite">
+        <span class="ts-spinner" aria-hidden="true"></span>
+        <span id="turnstilePillText">Securing AI line...</span>
+      </div>
     </div>
 
-    <div class="banner hidden" id="banner" role="alert"></div>
-  </div>
+    <div class="wf-body">
+      <div class="mode-panel" id="voicePanel" role="tabpanel" aria-labelledby="tabVoice">
+        <div class="stage" id="stage" data-state="idle">
+          <div class="orb-shell" id="orbShell">
+            <span class="orb-ring r1" aria-hidden="true"></span>
+            <span class="orb-ring r2" aria-hidden="true"></span>
+            <span class="orb-aura" aria-hidden="true"></span>
+            <button type="button" class="orb-btn" id="micBtn" aria-label="Start voice call">
+              <span class="orb-sheen" aria-hidden="true"></span>
+              <span class="orb-wave" id="orbWave" aria-hidden="true">
+                <span class="wbar" data-bar="0"></span>
+                <span class="wbar" data-bar="1"></span>
+                <span class="wbar" data-bar="2"></span>
+                <span class="wbar" data-bar="3"></span>
+                <span class="wbar" data-bar="4"></span>
+              </span>
+            </button>
+          </div>
 
-  <footer class="wf-footer">
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-    <span id="footerText">Powered by VoiceDesk AI &middot; secure __WIDGET_MAX_SECONDS__-second AI line</span>
-  </footer>
+          <div class="status-line">
+            <span id="statusText">Tap Start to talk to our AI</span>
+            <small id="statusHint">Free __WIDGET_MAX_SECONDS__-second AI voice call — ask anything, book anything.</small>
+          </div>
+
+          <span class="timer-pill hidden" id="timerPill">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+            <span id="timerText">__WIDGET_MAX_TIMER__</span>
+          </span>
+
+          <div class="call-actions">
+            <button type="button" id="startCallBtn">Start Call</button>
+            <button type="button" id="endCallBtn" hidden>
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>
+              <span>End Call</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="captions hidden" id="captions" aria-live="polite">
+          <div class="cap-empty" id="capEmpty">Live captions will appear here during the call.</div>
+        </div>
+      </div>
+
+      <div class="mode-panel" id="chatPanel" role="tabpanel" aria-labelledby="tabChat" hidden>
+        <div class="chat-messages" id="chatMessages" aria-live="polite">
+          <div class="chat-empty" id="chatEmpty">Ask about timings, pricing, or book an appointment — in Hindi, Marathi, or English.</div>
+        </div>
+        <form class="chat-form" id="chatForm">
+          <input type="text" id="chatInput" class="chat-input" placeholder="Type your message..." maxlength="2000" autocomplete="off" enterkeyhint="send" aria-label="Type your message" />
+          <button type="submit" id="chatSendBtn" class="chat-send-btn" aria-label="Send message">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+          </button>
+        </form>
+      </div>
+
+      <div class="banner hidden" id="banner" role="alert"></div>
+    </div>
+
+    <footer class="wf-footer">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      <span id="footerText">Powered by VoiceDesk AI &middot; secure __WIDGET_MAX_SECONDS__-second AI line</span>
+    </footer>
+  </div>
 
   <div id="turnstileWrap" aria-hidden="true"></div>
 
@@ -514,7 +586,9 @@
     // ---------- DOM ----------
     const $ = id => document.getElementById(id);
     const el = {
+      root: $('wfRoot'),
       title: $('wfTitle'), sub: $('wfSub'), avatar: $('wfAvatar'),
+      closeBtn: $('closeWidgetBtn'),
       tabVoice: $('tabVoice'), tabChat: $('tabChat'),
       voicePanel: $('voicePanel'), chatPanel: $('chatPanel'),
       chatMessages: $('chatMessages'), chatEmpty: $('chatEmpty'),
@@ -871,6 +945,7 @@
       el.banner.className = `banner ${kind === 'ok' ? 'ok' : kind === 'err' ? 'err' : ''}`;
       el.banner.textContent = msg;
       el.banner.classList.remove('hidden');
+      if (activeMode === 'chat') scrollChatToBottom();
     }
     function hideBanner() { el.banner.classList.add('hidden'); }
 
@@ -1494,7 +1569,7 @@
       if (autoClose) {
         pendingAutoCloseTimer = setTimeout(() => {
           pendingAutoCloseTimer = null;
-          try { window.parent.postMessage({ type: 'voicedesk-close' }, PARENT_ORIGIN || '*'); } catch (_) {}
+          try { window.parent.postMessage({ type: 'voicedesk:close' }, PARENT_ORIGIN || '*'); } catch (_) {}
         }, 6000);
       }
     }
@@ -1513,6 +1588,47 @@
     let chatSessionToken = null;
     let chatBusy = false;
     let chatGeneration = 0;
+
+    function scrollChatToBottom() {
+      if (!el.chatMessages) return;
+      el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+    }
+
+    function pinViewportTop() {
+      if (window.scrollX !== 0 || window.scrollY !== 0) {
+        try { window.scrollTo(0, 0); } catch (_) {}
+      }
+      if (document.documentElement && document.documentElement.scrollTop !== 0) {
+        document.documentElement.scrollTop = 0;
+      }
+      if (document.body && document.body.scrollTop !== 0) {
+        document.body.scrollTop = 0;
+      }
+    }
+
+    function syncVisualViewport() {
+      const vv = window.visualViewport;
+      if (el.root && vv && (!vv.scale || vv.scale <= 1.05)) {
+        if (vv.height < window.innerHeight - 10) {
+          el.root.style.height = `${Math.round(vv.height)}px`;
+        } else {
+          el.root.style.height = '';
+        }
+      }
+      if (activeMode === 'chat') {
+        pinViewportTop();
+        scrollChatToBottom();
+      }
+    }
+
+    function focusChatInputSafely() {
+      if (!el.chatInput || el.chatInput.disabled) return;
+      try {
+        el.chatInput.focus({ preventScroll: true });
+      } catch (_) {
+        try { el.chatInput.focus(); } catch (__) {}
+      }
+    }
 
     function syncChatControls() {
       const enabled = Boolean(config.enabled) && !chatBusy;
@@ -1535,7 +1651,7 @@
       row.appendChild(sender);
       row.appendChild(b);
       el.chatMessages.appendChild(row);
-      el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+      scrollChatToBottom();
     }
 
     function showChatTyping() {
@@ -1555,7 +1671,7 @@
       row.appendChild(sender);
       row.appendChild(dots);
       el.chatMessages.appendChild(row);
-      el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+      scrollChatToBottom();
     }
 
     function removeChatTyping() {
@@ -1602,9 +1718,10 @@
         if (el.footer) el.footer.textContent = 'Powered by VoiceDesk AI · secure AI chat';
         el.lang.disabled = false;
         syncChatControls();
-        if (el.chatMessages) el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
-        if (el.chatInput && !el.chatInput.disabled) {
-          setTimeout(() => { try { el.chatInput.focus(); } catch (_) {} }, 30);
+        scrollChatToBottom();
+        const isDesktop = !window.matchMedia || window.matchMedia('(min-width: 641px)').matches;
+        if (isDesktop && el.chatInput && !el.chatInput.disabled) {
+          setTimeout(focusChatInputSafely, 30);
         }
       } else {
         el.sub.textContent = 'Instant AI Receptionist · live voice';
@@ -1716,7 +1833,8 @@
           chatBusy = false;
           syncChatControls();
           if (activeMode === 'chat' && el.chatInput && !el.chatInput.disabled) {
-            try { el.chatInput.focus(); } catch (_) {}
+            focusChatInputSafely();
+            scrollChatToBottom();
           }
         }
       }
@@ -1739,10 +1857,16 @@
       if (silent) hideBanner();
     }
 
+    function closeWidgetPopup() {
+      endCallOnClose({ silent: true });
+      try { window.parent.postMessage({ type: 'voicedesk:close' }, '*'); } catch (_) {}
+    }
+
     // ---------- Wire up ----------
     if (DEFAULT_LANG && ['hi-IN', 'mr-IN', 'en-IN'].includes(DEFAULT_LANG)) el.lang.value = DEFAULT_LANG;
     el.lang.value = el.lang.value || 'hi-IN';
 
+    if (el.closeBtn) el.closeBtn.addEventListener('click', closeWidgetPopup);
     el.tabVoice.addEventListener('click', () => switchMode('voice'));
     el.tabChat.addEventListener('click', () => switchMode('chat'));
     [el.tabVoice, el.tabChat].forEach((tab) => {
@@ -1756,6 +1880,22 @@
       });
     });
     el.chatForm.addEventListener('submit', sendChatMessage);
+    el.chatInput.addEventListener('focus', () => {
+      pinViewportTop();
+      requestAnimationFrame(() => {
+        pinViewportTop();
+        scrollChatToBottom();
+      });
+      setTimeout(() => { pinViewportTop(); scrollChatToBottom(); }, 120);
+      setTimeout(() => { pinViewportTop(); scrollChatToBottom(); }, 320);
+    });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncVisualViewport);
+      window.visualViewport.addEventListener('scroll', syncVisualViewport);
+    }
+    window.addEventListener('scroll', () => {
+      if (window.scrollX !== 0 || window.scrollY !== 0) pinViewportTop();
+    });
 
     el.mic.addEventListener('click', () => ((isVoiceActive || isStarting) ? endCallNow() : startCall()));
     el.start.addEventListener('click', startCall);
@@ -1777,6 +1917,9 @@
 
     applyHeader();
     syncChatControls();
+    if (window.parent && window.parent !== window) {
+      try { window.parent.postMessage({ type: 'voicedesk:ready' }, '*'); } catch (_) {}
+    }
     loadConfig().then(() => {
       syncChatControls();
       if (!config.enabled) {

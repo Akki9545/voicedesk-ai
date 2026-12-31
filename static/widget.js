@@ -99,21 +99,52 @@
     :root{--font:system-ui,-apple-system,'Segoe UI',Roboto,'Noto Sans Devanagari',sans-serif;}
     .panel{position:fixed;bottom:24px;right:24px;z-index:2147483647;
       display:flex;flex-direction:column;align-items:flex-end;gap:12px;--accent:#4f46e5;}
-    .card{width:352px;max-width:calc(100vw - 48px);background:#fff;color:#0f172a;
-      border:1px solid #e2e8f0;border-radius:18px;box-shadow:0 20px 50px -16px rgba(15,23,42,.28);
-      overflow:hidden;transform-origin:bottom right;position:relative;}
+    .card{width:352px;max-width:calc(100vw - 48px);max-height:calc(100vh - 110px);
+      max-height:calc(100dvh - 110px);display:flex;flex-direction:column;
+      background:#fff;color:#0f172a;border:1px solid #e2e8f0;border-radius:18px;
+      box-shadow:0 20px 50px -16px rgba(15,23,42,.28);overflow:hidden;
+      transform-origin:bottom right;position:relative;}
     .card.hidden{display:none;}
-    .card iframe{display:block;width:100%;height:432px;border:0;background:#f8fafc;}
-    /* The open card always sits ABOVE the orb launcher (flex column + 12px gap),
-       so it never overlaps the fab. On short or narrow viewports we shrink the
-       frame so the card stays fully on-screen instead of pushing off the top. */
-    @media (max-height:640px){
-      .card iframe{height:calc(100vh - 152px);}
-    }
-    @media (max-width:480px){
-      .panel{left:16px;right:16px;bottom:16px;align-items:stretch;}
-      .card{width:100%;max-width:none;}
-      .card iframe{height:calc(100vh - 140px);}
+    .card iframe{display:block;width:100%;height:432px;max-height:calc(100vh - 112px);
+      max-height:calc(100dvh - 112px);flex:1 1 auto;min-height:0;border:0;background:#f8fafc;}
+    .card.has-frame-close .close{display:none;}
+    /* Desktop (>640px) keeps the card anchored above the launcher with a
+       dynamic-viewport max-height so it never clips on short laptop screens.
+       Mobile (<=640px) renders a full viewport-safe sheet and hides the bottom
+       launcher while open so host bottom docks/offset scripts cannot push the
+       popup off the top of the screen. */
+    @media (max-width:640px){
+      :host(.vd-open){position:fixed !important;inset:0 !important;width:100% !important;
+        height:100% !important;height:100dvh !important;transform:none !important;
+        filter:none !important;perspective:none !important;contain:none !important;
+        margin:0 !important;padding:0 !important;z-index:2147483647 !important;
+        pointer-events:none !important;}
+      .panel{right:16px;bottom:max(16px,env(safe-area-inset-bottom));}
+      .panel.is-open{position:fixed !important;inset:0 !important;width:auto !important;
+        height:auto !important;transform:none !important;margin:0 !important;padding:0 !important;
+        pointer-events:none;z-index:2147483647 !important;}
+      .panel.is-open .card:not(.hidden){
+        position:fixed !important;
+        left:8px !important;
+        right:8px !important;
+        top:max(8px,env(safe-area-inset-top)) !important;
+        bottom:max(8px,env(safe-area-inset-bottom)) !important;
+        width:auto !important;
+        height:auto !important;
+        max-width:none !important;
+        max-height:calc(100vh - 16px) !important;
+        max-height:calc(100dvh - 16px) !important;
+        margin:0 !important;
+        transform:none !important;
+        display:flex !important;
+        flex-direction:column !important;
+        pointer-events:auto;
+        z-index:2147483647 !important;
+        border-radius:18px !important;
+      }
+      .panel.is-open .card iframe{width:100% !important;height:100% !important;
+        max-height:none !important;flex:1 1 auto !important;min-height:0 !important;}
+      .panel.is-open .fabwrap{display:none !important;}
       .fabwrap{align-self:flex-end;}
     }
     .fabwrap{position:relative;width:64px;height:64px;display:grid;place-items:center;}
@@ -244,6 +275,59 @@
 
   // ---- Open / close / toggle ---------------------------------------------
   let opened = false;
+  const mobileMq = window.matchMedia ? window.matchMedia('(max-width: 640px)') : null;
+  function isMobileViewport() {
+    return mobileMq ? mobileMq.matches : window.innerWidth <= 640;
+  }
+  let mobileVvApplied = false;
+  function clearMobileViewportOverride() {
+    if (!mobileVvApplied) return;
+    card.style.removeProperty('top');
+    card.style.removeProperty('bottom');
+    card.style.removeProperty('height');
+    card.style.removeProperty('max-height');
+    mobileVvApplied = false;
+  }
+  function syncMobileViewport() {
+    if (!opened || !isMobileViewport() || !window.visualViewport) {
+      clearMobileViewportOverride();
+      return;
+    }
+    const vv = window.visualViewport;
+    if (vv.scale && vv.scale > 1.05) return;
+    const keyboardHeight = window.innerHeight - vv.height;
+    if (keyboardHeight > 60) {
+      const vvH = Math.round(vv.height);
+      const vvTop = Math.round(vv.offsetTop || 0);
+      if (vvTop > 0) {
+        const topPx = Math.max(8, vvTop + 8);
+        const hPx = Math.max(200, vvH - 16);
+        card.style.setProperty('top', `${topPx}px`, 'important');
+        card.style.setProperty('bottom', 'auto', 'important');
+        card.style.setProperty('height', `${hPx}px`, 'important');
+        card.style.setProperty('max-height', `${hPx}px`, 'important');
+      } else {
+        const safeH = `max(200px, calc(${vvH}px - max(8px, env(safe-area-inset-top)) - 8px))`;
+        card.style.setProperty('top', 'max(8px, env(safe-area-inset-top))', 'important');
+        card.style.setProperty('bottom', 'auto', 'important');
+        card.style.setProperty('height', safeH, 'important');
+        card.style.setProperty('max-height', safeH, 'important');
+      }
+      mobileVvApplied = true;
+    } else {
+      clearMobileViewportOverride();
+    }
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncMobileViewport);
+    window.visualViewport.addEventListener('scroll', syncMobileViewport);
+  }
+  window.addEventListener('resize', syncMobileViewport);
+  if (mobileMq) {
+    if (mobileMq.addEventListener) mobileMq.addEventListener('change', syncMobileViewport);
+    else if (mobileMq.addListener) mobileMq.addListener(syncMobileViewport);
+  }
+
   function notifyFrameEndCall() {
     if (!iframe.contentWindow) return;
     try {
@@ -256,17 +340,21 @@
     }
     card.classList.remove('hidden');
     panel.classList.add('is-open');
+    host.classList.add('vd-open');
     fab.setAttribute('aria-expanded', 'true');
     fab.setAttribute('aria-label', 'Close ' + cfg.title);
     opened = true;
+    syncMobileViewport();
   }
   function close(notifyFrame = true) {
     if (notifyFrame) notifyFrameEndCall();
     card.classList.add('hidden');
     panel.classList.remove('is-open');
+    host.classList.remove('vd-open');
     fab.setAttribute('aria-expanded', 'false');
     fab.setAttribute('aria-label', cfg.title);
     opened = false;
+    clearMobileViewportOverride();
   }
   function toggle() {
     if (opened) close(true);
@@ -274,11 +362,18 @@
   }
   fab.addEventListener('click', toggle);
   closeBtn.addEventListener('click', () => close(true));
-  // PostMessage lets the frame ask the host to close on End / session_ended.
+  // PostMessage lets the frame notify readiness (so we hide the fallback close
+  // button) and ask the host to close on header × / End / session_ended.
   window.addEventListener('message', (ev) => {
-    if (!ev.data || ev.data.type !== 'voicedesk-close' || !opened) return;
+    if (!ev.data || typeof ev.data !== 'object') return;
     if (widgetOrigin && widgetOrigin !== 'null' && ev.origin !== widgetOrigin) return;
     if (iframe.contentWindow && ev.source && ev.source !== iframe.contentWindow) return;
-    close(false);
+    if (ev.data.type === 'voicedesk:ready') {
+      card.classList.add('has-frame-close');
+      return;
+    }
+    if ((ev.data.type === 'voicedesk:close' || ev.data.type === 'voicedesk-close') && opened) {
+      close(true);
+    }
   });
 })();
