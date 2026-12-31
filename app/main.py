@@ -217,23 +217,44 @@ _SECURITY_HEADERS = {
 }
 
 
-def _widget_frame_csp(allowed_origins: set[str]) -> str:
+def _widget_frame_csp(allowed_origins: set[str], *, turnstile: bool = False) -> str:
     """CSP for the public ``/widget-frame`` document.
 
-    It may be framed *only* by the allowed embedding sites — the frame-ancestors
-    directive is built from ``WIDGET_ALLOWED_ORIGINS`` and never uses ``*``. When
-    no origin is configured the widget is disabled, so the frame is denied.
+    The frame may only be opened by the allowed embedding sites: the
+    ``frame-ancestors`` directive is built from the normalized
+    ``WIDGET_ALLOWED_ORIGINS`` (whitespace and trailing slashes already stripped
+    by ``Settings.widget_allowed_origin_set``) plus ``'self'``, and never uses
+    ``*``. ``https://challenges.cloudflare.com`` is permitted in ``script-src``
+    / ``frame-src`` (and ``img-src`` / ``connect-src``) only when Cloudflare
+    Turnstile is enabled, so the default widget stays tight. ``connect-src``
+    keeps ``'self'`` plus the ``wss:`` / ``https:`` schemes the widget's own
+    websocket + config fetch use.
     """
-    ancestors = " ".join(f"'{o}'" for o in sorted(allowed_origins)) if allowed_origins else "'none'"
+    # ``'self'`` plus each allowed embedding origin, quoted as a CSP source
+    # expression. Bare URLs are never quoted keywords, so wrapping them in
+    # single quotes is the canonical form and matches how ``'none'`` reads.
+    ancestors = ["'self'"] + [f"'{o}'" for o in sorted(allowed_origins)]
+    script_src = ["'self'", "'unsafe-inline'"]
+    img_src = ["'self'", "data:"]
+    frame_src = ["'self'"]
+    connect_src = ["'self'", "wss:", "https:"]
+    if turnstile:
+        cf = "https://challenges.cloudflare.com"
+        script_src.append(cf)
+        frame_src.append(cf)
+        img_src.append(cf)
+        connect_src.append(cf)
     return (
         "default-src 'self'; "
-        "script-src 'self' https://challenges.cloudflare.com 'unsafe-inline'; "
+        f"script-src {' '.join(script_src)}; "
         "style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data: https://challenges.cloudflare.com; "
-        "connect-src 'self' ws: wss: https://challenges.cloudflare.com; "
-        "frame-src 'self'; "
-        f"frame-ancestors {ancestors}; "
-        "object-src 'none'; base-uri 'self'; form-action 'self'"
+        f"img-src {' '.join(img_src)}; "
+        f"connect-src {' '.join(connect_src)}; "
+        f"frame-src {' '.join(frame_src)}; "
+        f"frame-ancestors {' '.join(ancestors)}; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
     )
 
 
@@ -276,7 +297,11 @@ async def security_headers_middleware(request: Request, call_next):
         if path == "/widget-frame":
             # Use the dynamic frame-ancestors CSP (never '*'); set it first so
             # the generic loop below does not overwrite it with the global one.
-            response.headers["Content-Security-Policy"] = _widget_frame_csp(allowed_origins)
+            # Cloudflare is only permitted when Turnstile is actually configured.
+            response.headers["Content-Security-Policy"] = _widget_frame_csp(
+                allowed_origins,
+                turnstile=get_settings().widget_turnstile_enabled,
+            )
             for header, value in _SECURITY_HEADERS.items():
                 if header in ("X-Frame-Options", "Content-Security-Policy"):
                     continue  # allow framing via the dynamic CSP above

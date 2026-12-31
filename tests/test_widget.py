@@ -314,5 +314,64 @@ class TestAdminSurface(WidgetBase):
         self.assertIn("'https://example.com'", csp)
 
 
+# ---------------------------------------------------------------------------
+# 6. Framing headers: /widget-frame is frameable, everything else is DENY
+# ---------------------------------------------------------------------------
+class TestFramingHeaders(WidgetBase):
+    """/widget-frame must NOT carry X-Frame-Options: DENY (that header would
+    block the legitimate embed) but MUST carry the configured frame-ancestors
+    CSP. The admin ``/login`` page keeps X-Frame-Options: DENY untouched."""
+
+    def _widget_frame_csp(self) -> str:
+        r = self.client.get("/widget-frame")
+        assert r.status_code == 200, r.text
+        return r.headers.get("content-security-policy", "")
+
+    def test_widget_frame_no_deny_header(self):
+        r = self.client.get("/widget-frame")
+        self.assertEqual(r.status_code, 200)
+        xfo = r.headers.get("x-frame-options")
+        self.assertNotEqual(xfo, "DENY", "/widget-frame must not send X-Frame-Options: DENY")
+
+    def test_widget_frame_has_configured_frame_ancestors(self):
+        csp = self._widget_frame_csp()
+        self.assertIn("frame-ancestors", csp)
+        # 'self' plus the configured allowed origins (trailing-slash-stripped).
+        self.assertIn("'self'", csp)
+        self.assertIn("'https://example.com'", csp)
+        self.assertIn("'https://www.example.com'", csp)
+        # The wildcard is never emitted.
+        self.assertNotIn("frame-ancestors *", csp)
+        self.assertNotIn("frame-ancestors 'none'", csp)
+
+    def test_widget_frame_ignores_trailing_slash_in_config(self):
+        # WIDGET_ALLOWED_ORIGINS entries are cleanly parsed: whitespace and
+        # trailing slashes are stripped before the frame-ancestors is built.
+        saved = os.environ.get("WIDGET_ALLOWED_ORIGINS")
+        os.environ["WIDGET_ALLOWED_ORIGINS"] = " https://example.com/ , https://www.example.com "
+        try:
+            from app.config import get_settings
+
+            get_settings.cache_clear()
+            csp = self._widget_frame_csp()
+            self.assertIn("frame-ancestors 'self' 'https://example.com' 'https://www.example.com'", csp)
+        finally:
+            if saved is not None:
+                os.environ["WIDGET_ALLOWED_ORIGINS"] = saved
+            else:
+                os.environ.pop("WIDGET_ALLOWED_ORIGINS", None)
+            os.environ["WIDGET_ALLOWED_ORIGINS"] = _ENV_OVERRIDES["WIDGET_ALLOWED_ORIGINS"]
+            get_settings.cache_clear()
+
+    def test_login_still_deny(self):
+        r = self.client.get("/login", follow_redirects=False)
+        self.assertIn(r.status_code, (200, 302))
+        self.assertEqual(r.headers.get("x-frame-options"), "DENY")
+
+    def test_root_still_deny(self):
+        r = self.client.get("/", follow_redirects=False)
+        self.assertEqual(r.headers.get("x-frame-options"), "DENY")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

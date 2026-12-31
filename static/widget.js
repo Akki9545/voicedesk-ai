@@ -87,7 +87,7 @@
   iframe.title = cfg.title;
   // Microphone permission for the embedded voice UI; the frame is isolated and
   // only the server-verified 90s session may run.
-  iframe.setAttribute('allow', 'microphone; autoplay');
+  iframe.setAttribute('allow', 'microphone');
   iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
   iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-microphone allow-modals');
   // Lazy-load the heavy frame only on first open (keeps the page fast).
