@@ -9,6 +9,7 @@
       --font: 'Inter', 'Segoe UI Variable', 'Segoe UI', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
       --accent: #4f46e5;
       --accent-2: #6366f1;
+      --accent-3: #7c3aed;
       --accent-soft: #eef2ff;
       --bg: #ffffff;
       --border: #e2e8f0;
@@ -25,64 +26,197 @@
     body { display: flex; flex-direction: column; }
 
     .wf-header {
-      padding: 14px 16px 12px;
-      background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+      padding: 12px 16px 11px;
+      background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 60%, var(--accent-3) 100%);
       color: #fff;
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
       flex-shrink: 0;
     }
     .wf-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
     .wf-avatar {
-      width: 36px; height: 36px; border-radius: 11px; flex-shrink: 0;
-      background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.3);
-      display: grid; place-items: center; font-weight: 700; font-size: 13px;
+      width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+      background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.32);
+      display: grid; place-items: center; font-weight: 700; font-size: 12.5px;
     }
-    .wf-title { margin: 0; font-size: 14.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .wf-sub { margin: 1px 0 0; font-size: 11px; opacity: .9; }
+    .wf-title { margin: 0; font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .wf-sub { margin: 1px 0 0; font-size: 10.5px; opacity: .9; }
 
-    .wf-body { flex: 1; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: hidden; }
+    .wf-body {
+      flex: 1; padding: 11px 16px; display: flex; flex-direction: column; gap: 9px;
+      min-height: 0; overflow-y: auto; overflow-x: hidden;
+    }
 
     /* Language selector (pre-call) */
-    .lang-row { display: flex; align-items: center; gap: 8px; }
+    .lang-row { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
     .lang-row label { font-size: 11px; font-weight: 600; color: var(--text-3); }
     .lang-select {
-      flex: 1; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--border);
+      flex: 1; padding: 6px 10px; border-radius: 9px; border: 1px solid var(--border);
       background: #f8fafc; color: var(--text); font-size: 12.5px; font-family: var(--font);
     }
     .lang-select:disabled { opacity: .55; }
 
-    /* Turnstile (injected by the widget config when a site key is present) */
-    #turnstileWrap { display: flex; justify-content: center; min-height: 0; }
+    /* Compact Turnstile loading pill */
+    .ts-pill {
+      align-self: center;
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 4px 11px; border-radius: 999px;
+      background: #eef2ff; border: 1px solid #c7d2fe; color: #3730a3;
+      font-size: 11px; font-weight: 600; line-height: 1.3;
+      flex-shrink: 0;
+      animation: fadeUp .16s ease;
+    }
+    .ts-pill.hidden { display: none; }
+    .ts-spinner {
+      width: 11px; height: 11px; border-radius: 50%; flex-shrink: 0;
+      border: 2px solid rgba(79,70,229,.22); border-top-color: #4f46e5;
+      animation: tsSpin .75s linear infinite;
+    }
+    @keyframes tsSpin { to { transform: rotate(360deg); } }
+
+    /* Turnstile container (stays collapsed for invisible mode and auto-hides after verification) */
+    #turnstileWrap {
+      display: flex; justify-content: center; align-items: center;
+      min-height: 0; max-height: 90px; opacity: 1; overflow: hidden; flex-shrink: 0;
+      transition: max-height .22s ease, opacity .18s ease, margin .18s ease;
+    }
+    #turnstileWrap.collapsed {
+      max-height: 0; opacity: 0; pointer-events: none; margin: 0; padding: 0;
+    }
     #turnstileWrap.hidden { display: none; }
 
-    /* Mic stage */
+    /* Animated AI Voice Orb stage */
     .stage {
       flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      text-align: center; gap: 10px; min-height: 170px;
+      text-align: center; gap: 8px; min-height: 170px;
+      --orb-energy: 0;
     }
-    .mic-shell { position: relative; width: 96px; height: 96px; display: grid; place-items: center; }
-    .mic-ring { position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--accent); opacity: 0; transform: scale(.72); pointer-events: none; }
-    .stage[data-state="listening"] .mic-ring.r1 { border-color: #22c55e; animation: ringPulse 2s ease-out infinite; }
-    .stage[data-state="listening"] .mic-ring.r2 { border-color: #22c55e; animation: ringPulse 2s ease-out .85s infinite; }
-    .stage[data-state="speaking"] .mic-ring.r1 { border-color: var(--accent); animation: ringPulseFast 1.25s ease-out infinite; }
-    .stage[data-state="speaking"] .mic-ring.r2 { border-color: var(--accent-2); animation: ringPulseFast 1.25s ease-out .45s infinite; }
-    @keyframes ringPulse { 0% {opacity:.55; transform:scale(.68);} 100% {opacity:0; transform:scale(1.08);} }
-    @keyframes ringPulseFast { 0% {opacity:.72; transform:scale(.68);} 100% {opacity:0; transform:scale(1.18);} }
-    .mic-btn {
-      width: 68px; height: 68px; border-radius: 50%; border: none; cursor: pointer;
-      background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
-      color: #fff; display: grid; place-items: center; position: relative; z-index: 2;
-      box-shadow: 0 12px 28px rgba(79,70,229,.28);
-      transition: transform .14s ease, background .2s ease;
+    .orb-shell {
+      position: relative; width: 108px; height: 108px;
+      display: grid; place-items: center; flex-shrink: 0;
     }
-    .mic-btn:hover:not(:disabled) { transform: scale(1.04); }
-    .mic-btn:active:not(:disabled) { transform: scale(.97); }
-    .mic-btn:disabled { opacity: .6; cursor: wait; }
-    .mic-btn svg { width: 26px; height: 26px; }
-    .stage[data-state="listening"] .mic-btn { background: linear-gradient(135deg,#16a34a,#22c55e); box-shadow: 0 12px 28px rgba(22,163,74,.32); }
-    .stage[data-state="speaking"] .mic-btn { transform: scale(1.05); }
-    .stage[data-state="connecting"] .mic-btn { background: linear-gradient(135deg,#d97706,#f59e0b); }
-    .stage[data-state="ended"] .mic-btn { background: linear-gradient(135deg,#dc2626,#ef4444); }
+    .orb-ring {
+      position: absolute; inset: 4px; border-radius: 50%;
+      border: 2px solid var(--accent); opacity: 0; transform: scale(.74); pointer-events: none;
+    }
+    .orb-aura {
+      position: absolute; inset: 10px; border-radius: 50%; pointer-events: none;
+      background: conic-gradient(from 0deg, rgba(79,70,229,.26), rgba(6,182,212,.28), rgba(124,58,237,.24), rgba(79,70,229,.26));
+      filter: blur(11px); opacity: .52;
+      animation: orbSpin 9s linear infinite;
+      transition: opacity .25s ease, filter .25s ease, transform .2s ease;
+    }
+    @keyframes orbSpin { to { transform: rotate(360deg); } }
+
+    .stage[data-state="idle"] .orb-ring.r1 { border-color: rgba(99,102,241,.42); animation: ringPulseIdle 3.2s ease-out infinite; }
+    .stage[data-state="connecting"] .orb-ring.r1 { border-color: #f59e0b; animation: ringPulse 1.5s ease-out infinite; }
+    .stage[data-state="connecting"] .orb-ring.r2 { border-color: #6366f1; animation: ringPulse 1.5s ease-out .75s infinite; }
+    .stage[data-state="listening"] .orb-ring.r1 { border-color: #14b8a6; animation: ringPulse 1.9s ease-out infinite; }
+    .stage[data-state="listening"] .orb-ring.r2 { border-color: #22c55e; animation: ringPulse 1.9s ease-out .85s infinite; }
+    .stage[data-state="speaking"] .orb-ring.r1 { border-color: #6366f1; animation: ringPulseFast 1.2s ease-out infinite; }
+    .stage[data-state="speaking"] .orb-ring.r2 { border-color: #06b6d4; animation: ringPulseFast 1.2s ease-out .45s infinite; }
+
+    .stage[data-state="connecting"] .orb-aura {
+      background: conic-gradient(from 0deg, rgba(245,158,11,.42), rgba(99,102,241,.36), rgba(245,158,11,.42));
+      opacity: .78; animation-duration: 3.2s;
+    }
+    .stage[data-state="listening"] .orb-aura {
+      background: conic-gradient(from 0deg, rgba(16,185,129,.48), rgba(6,182,212,.5), rgba(34,197,94,.42), rgba(16,185,129,.48));
+      opacity: calc(.62 + var(--orb-energy, 0) * .38); animation-duration: 4.5s;
+      transform: scale(calc(1 + var(--orb-energy, 0) * .16));
+    }
+    .stage[data-state="speaking"] .orb-aura {
+      background: conic-gradient(from 0deg, rgba(79,70,229,.55), rgba(168,85,247,.52), rgba(6,182,212,.52), rgba(79,70,229,.55));
+      opacity: calc(.68 + var(--orb-energy, 0) * .32); animation-duration: 2.8s;
+      transform: scale(calc(1.04 + var(--orb-energy, 0) * .2));
+    }
+
+    @keyframes ringPulseIdle { 0% { opacity: .35; transform: scale(.78); } 100% { opacity: 0; transform: scale(1.08); } }
+    @keyframes ringPulse { 0% { opacity: .6; transform: scale(.74); } 100% { opacity: 0; transform: scale(1.12); } }
+    @keyframes ringPulseFast { 0% { opacity: .76; transform: scale(.74); } 100% { opacity: 0; transform: scale(1.22); } }
+
+    .orb-btn {
+      width: 78px; height: 78px; border-radius: 50%; border: 0; padding: 0; cursor: pointer;
+      position: relative; z-index: 2; display: grid; place-items: center; overflow: hidden; color: #fff;
+      background:
+        radial-gradient(circle at 28% 22%, rgba(255,255,255,.48) 0%, rgba(255,255,255,0) 40%),
+        radial-gradient(circle at 74% 80%, rgba(6,182,212,.56) 0%, rgba(6,182,212,0) 56%),
+        linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 52%, var(--accent-3) 100%);
+      box-shadow: 0 14px 30px rgba(79,70,229,.34), 0 0 0 1px rgba(255,255,255,.26) inset;
+      transform: scale(calc(1 + var(--orb-energy, 0) * .08));
+      transition: transform .09s ease-out, background .24s ease, box-shadow .22s ease;
+    }
+    .orb-btn:hover:not(:disabled) { transform: scale(calc(1.05 + var(--orb-energy, 0) * .06)); }
+    .orb-btn:active:not(:disabled) { transform: scale(.96); }
+    .orb-btn:disabled { opacity: .55; cursor: not-allowed; }
+    .orb-btn:focus-visible { outline: 3px solid rgba(99,102,241,.42); outline-offset: 4px; }
+
+    .orb-sheen {
+      position: absolute; inset: -35%; pointer-events: none;
+      background: conic-gradient(from 0deg, rgba(255,255,255,0) 0deg, rgba(165,243,252,.36) 80deg, rgba(255,255,255,0) 170deg, rgba(216,180,254,.3) 260deg, rgba(255,255,255,0) 360deg);
+      animation: orbSpin 7.5s linear infinite;
+    }
+    .stage[data-state="connecting"] .orb-btn {
+      background:
+        radial-gradient(circle at 28% 22%, rgba(255,255,255,.46) 0%, rgba(255,255,255,0) 42%),
+        radial-gradient(circle at 75% 80%, rgba(99,102,241,.48) 0%, rgba(99,102,241,0) 58%),
+        linear-gradient(135deg, #d97706 0%, #f59e0b 58%, #6366f1 100%);
+      box-shadow: 0 14px 30px rgba(217,119,6,.34), 0 0 0 1px rgba(255,255,255,.28) inset;
+    }
+    .stage[data-state="listening"] .orb-btn {
+      background:
+        radial-gradient(circle at 28% 22%, rgba(255,255,255,.46) 0%, rgba(255,255,255,0) 42%),
+        radial-gradient(circle at 74% 80%, rgba(6,182,212,.68) 0%, rgba(6,182,212,0) 58%),
+        linear-gradient(135deg, #0d9488 0%, #10b981 52%, #22c55e 100%);
+      box-shadow: 0 14px 32px rgba(16,185,129,.4), 0 0 0 1px rgba(255,255,255,.28) inset;
+    }
+    .stage[data-state="listening"] .orb-sheen { animation-duration: 4.5s; }
+    .stage[data-state="speaking"] .orb-btn {
+      background:
+        radial-gradient(circle at 28% 22%, rgba(255,255,255,.52) 0%, rgba(255,255,255,0) 42%),
+        radial-gradient(circle at 76% 80%, rgba(6,182,212,.7) 0%, rgba(6,182,212,0) 56%),
+        linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #0ea5e9 100%);
+      box-shadow: 0 16px 36px rgba(79,70,229,.46), 0 0 0 1px rgba(255,255,255,.32) inset;
+    }
+    .stage[data-state="speaking"] .orb-sheen { animation-duration: 2.6s; }
+
+    /* Live 5-bar waveform inside the orb */
+    .orb-wave {
+      position: relative; z-index: 2;
+      display: inline-flex; align-items: center; justify-content: center;
+      gap: 4.5px; height: 36px; pointer-events: none;
+    }
+    .wbar {
+      display: block; width: 4.5px; height: 10px; border-radius: 999px;
+      background: #ffffff;
+      box-shadow: 0 0 10px rgba(255,255,255,.45);
+      transition: height .07s ease-out, opacity .15s ease;
+      will-change: height, transform;
+    }
+    .stage[data-state="idle"] .wbar { animation: idleWave 2.2s ease-in-out infinite; }
+    .stage[data-state="idle"] .wbar[data-bar="0"] { height: 10px; animation-delay: 0s; }
+    .stage[data-state="idle"] .wbar[data-bar="1"] { height: 18px; animation-delay: .18s; }
+    .stage[data-state="idle"] .wbar[data-bar="2"] { height: 26px; animation-delay: .36s; }
+    .stage[data-state="idle"] .wbar[data-bar="3"] { height: 18px; animation-delay: .54s; }
+    .stage[data-state="idle"] .wbar[data-bar="4"] { height: 10px; animation-delay: .72s; }
+    @keyframes idleWave {
+      0%, 100% { transform: scaleY(.76); opacity: .82; }
+      50% { transform: scaleY(1.08); opacity: 1; }
+    }
+    .stage[data-state="connecting"] .wbar { height: 14px; animation: connectWave 1.05s ease-in-out infinite; }
+    .stage[data-state="connecting"] .wbar[data-bar="0"] { animation-delay: 0s; }
+    .stage[data-state="connecting"] .wbar[data-bar="1"] { animation-delay: .12s; }
+    .stage[data-state="connecting"] .wbar[data-bar="2"] { animation-delay: .24s; }
+    .stage[data-state="connecting"] .wbar[data-bar="3"] { animation-delay: .36s; }
+    .stage[data-state="connecting"] .wbar[data-bar="4"] { animation-delay: .48s; }
+    @keyframes connectWave {
+      0%, 100% { transform: scaleY(.52); opacity: .6; }
+      50% { transform: scaleY(1.42); opacity: 1; }
+    }
+    .stage[data-state="listening"] .wbar,
+    .stage[data-state="speaking"] .wbar {
+      animation: none;
+      opacity: .96;
+    }
 
     .status-line { font-size: 13px; font-weight: 600; color: var(--text); min-height: 18px; }
     .status-line small { display: block; font-weight: 400; font-size: 11px; color: var(--text-3); margin-top: 2px; }
@@ -99,19 +233,31 @@
 
     .call-actions { display: flex; gap: 8px; justify-content: center; }
     .call-actions button {
-      padding: 8px 18px; border-radius: 999px; font-size: 12.5px; font-weight: 700;
-      cursor: pointer; border: 1px solid var(--border); font-family: var(--font);
-      transition: filter .15s ease;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 8px 20px; border-radius: 999px; font-size: 12.5px; font-weight: 700;
+      cursor: pointer; border: 1px solid transparent; font-family: var(--font);
+      transition: transform .14s ease, filter .15s ease, box-shadow .18s ease;
     }
-    .call-actions button:hover { filter: brightness(1.05); }
+    .call-actions button:hover:not(:disabled) { filter: brightness(1.06); transform: translateY(-1px); }
+    .call-actions button:active:not(:disabled) { transform: scale(.97); }
     .call-actions button:disabled { opacity: .5; cursor: not-allowed; }
-    #startCallBtn { background: var(--accent); border-color: var(--accent); color: #fff; }
-    #endCallBtn { background: var(--err); border-color: var(--err); color: #fff; display: none; }
+    .call-actions button[hidden] { display: none !important; }
+    #startCallBtn {
+      background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+      border-color: var(--accent); color: #fff;
+      box-shadow: 0 8px 18px -6px rgba(79,70,229,.45);
+    }
+    #endCallBtn {
+      background: linear-gradient(135deg, #dc2626 0%, #ef4444 100%);
+      border-color: #dc2626; color: #fff;
+      box-shadow: 0 8px 18px -6px rgba(220,38,38,.45);
+    }
 
     /* Message banners */
     .banner {
-      font-size: 12px; line-height: 1.45; padding: 9px 11px; border-radius: 11px;
+      font-size: 11.5px; line-height: 1.4; padding: 8px 10px; border-radius: 10px;
       border: 1px solid var(--border); background: #f8fafc; color: var(--text-2);
+      flex-shrink: 0;
     }
     .banner.err { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
     .banner.ok { background: #f0fdf4; border-color: #bbf7d0; color: #15803d; }
@@ -119,8 +265,8 @@
 
     /* Captions */
     .captions {
-      height: 118px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
-      padding: 2px; scroll-behavior: smooth;
+      height: 102px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+      padding: 2px; scroll-behavior: smooth; flex-shrink: 0;
     }
     .captions.hidden { display: none; }
     .cap-empty { margin: auto; text-align: center; font-size: 11.5px; color: var(--text-3); max-width: 240px; padding: 6px; }
@@ -128,15 +274,20 @@
     .cap-row.user { align-self: flex-end; align-items: flex-end; }
     .cap-row.assistant { align-self: flex-start; align-items: flex-start; }
     .cap-sender { font-size: 9.5px; font-weight: 600; color: var(--text-3); margin: 0 3px 1px; }
-    .cap-bubble { padding: 6px 10px; border-radius: 11px; font-size: 12px; line-height: 1.45; word-break: break-word; }
+    .cap-bubble { padding: 6px 10px; border-radius: 11px; font-size: 12px; line-height: 1.42; word-break: break-word; }
     .cap-row.assistant .cap-bubble { background: #f1f5f9; color: var(--text); border-bottom-left-radius: 4px; }
     .cap-row.user .cap-bubble { background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
-    @keyframes fadeUp { from {opacity:0; transform:translateY(3px);} to {opacity:1; transform:translateY(0);} }
+    @keyframes fadeUp { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
 
     .wf-footer {
       padding: 7px 14px; border-top: 1px solid var(--border); background: #f8fafc;
       display: flex; align-items: center; justify-content: center; gap: 6px;
       font-size: 10.5px; color: var(--text-3); flex-shrink: 0;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .ts-spinner, .orb-ring, .orb-aura, .orb-sheen, .wbar { animation: none !important; }
+      .orb-btn { transform: none !important; }
     }
   </style>
 </head>
@@ -161,18 +312,27 @@
       </select>
     </div>
 
-    <div id="turnstileWrap" class="hidden"></div>
+    <div class="ts-pill hidden" id="turnstilePill" role="status" aria-live="polite">
+      <span class="ts-spinner" aria-hidden="true"></span>
+      <span id="turnstilePillText">Securing AI line...</span>
+    </div>
+
+    <div id="turnstileWrap" class="hidden collapsed"></div>
 
     <div class="stage" id="stage" data-state="idle">
-      <div class="mic-shell">
-        <span class="mic-ring r1" aria-hidden="true"></span>
-        <span class="mic-ring r2" aria-hidden="true"></span>
-        <button type="button" class="mic-btn" id="micBtn" aria-label="Start voice call">
-          <svg id="micIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
-            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-            <line x1="12" y1="19" x2="12" y2="22"/>
-          </svg>
+      <div class="orb-shell" id="orbShell">
+        <span class="orb-ring r1" aria-hidden="true"></span>
+        <span class="orb-ring r2" aria-hidden="true"></span>
+        <span class="orb-aura" aria-hidden="true"></span>
+        <button type="button" class="orb-btn" id="micBtn" aria-label="Start voice call">
+          <span class="orb-sheen" aria-hidden="true"></span>
+          <span class="orb-wave" id="orbWave" aria-hidden="true">
+            <span class="wbar" data-bar="0"></span>
+            <span class="wbar" data-bar="1"></span>
+            <span class="wbar" data-bar="2"></span>
+            <span class="wbar" data-bar="3"></span>
+            <span class="wbar" data-bar="4"></span>
+          </span>
         </button>
       </div>
 
@@ -188,7 +348,10 @@
 
       <div class="call-actions">
         <button type="button" id="startCallBtn">Start Call</button>
-        <button type="button" id="endCallBtn">End Call</button>
+        <button type="button" id="endCallBtn" hidden>
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>
+          <span>End Call</span>
+        </button>
       </div>
     </div>
 
@@ -228,8 +391,10 @@
     const $ = id => document.getElementById(id);
     const el = {
       title: $('wfTitle'), sub: $('wfSub'), avatar: $('wfAvatar'),
-      lang: $('langSelect'), tsWrap: $('turnstileWrap'),
-      stage: $('stage'), mic: $('micBtn'), micIcon: $('micIcon'),
+      lang: $('langSelect'),
+      tsPill: $('turnstilePill'), tsPillText: $('turnstilePillText'), tsWrap: $('turnstileWrap'),
+      stage: $('stage'), orbShell: $('orbShell'), mic: $('micBtn'),
+      waveBars: Array.from(document.querySelectorAll('#orbWave .wbar')),
       status: $('statusText'), hint: $('statusHint'),
       timerPill: $('timerPill'), timerText: $('timerText'),
       start: $('startCallBtn'), end: $('endCallBtn'),
@@ -237,8 +402,7 @@
       footer: $('footerText'),
     };
 
-    const LANG_LABEL = { 'hi-IN': 'हिंदी', 'mr-IN': 'मराठी', 'en-IN': 'English' };
-    const INITIAL_MAX_SECONDS = Number('__WIDGET_MAX_SECONDS__') || 90;
+    const INITIAL_MAX_SECONDS = Number('__WIDGET_MAX_SECONDS__') || 60;
 
     let config = {
       enabled: false,
@@ -250,16 +414,19 @@
       turnstile_site_key: '',
       business: BUSINESS,
     };
-    let turnstileToken = null;
-    let turnstileWidget = null;
 
+    // ---------- Duration helpers ----------
     function formatDuration(sec) {
       const s = Math.max(0, Math.floor(Number(sec) || 0));
       return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
     }
 
+    function idleHintText() {
+      return `Free ${config.max_seconds}-second AI voice call — ask anything, book anything.`;
+    }
+
     function applyMaxSeconds(rawSec) {
-      const sec = Math.max(1, Math.floor(Number(rawSec) || config.max_seconds || 90));
+      const sec = Math.max(1, Math.floor(Number(rawSec) || config.max_seconds || INITIAL_MAX_SECONDS));
       config.max_seconds = sec;
       if (el.footer) {
         el.footer.textContent = `Powered by VoiceDesk AI · secure ${sec}-second AI line`;
@@ -268,7 +435,7 @@
         el.timerText.textContent = formatDuration(sec);
       }
       if (el.stage && el.stage.dataset.state === 'idle' && el.hint) {
-        el.hint.textContent = `Free ${sec}-second AI voice call — ask anything, book anything.`;
+        el.hint.textContent = idleHintText();
       }
     }
 
@@ -309,6 +476,209 @@
       applyMaxSeconds(config.max_seconds);
     }
 
+    // ---------- Turnstile (Invisible / interaction-only + loading pill) ----------
+    let turnstileToken = null;
+    let turnstileWidget = null;
+    let turnstileInitializing = false;
+    let turnstileError = false;
+    let turnstileExpired = false;
+    let turnstileConsumed = false;
+    let turnstileLoadFailed = false;
+    let turnstileScriptLoading = false;
+    let turnstileHideTimer = null;
+    let turnstileWaiters = new Set();
+
+    function showTurnstilePill(text) {
+      if (!el.tsPill) return;
+      el.tsPillText.textContent = text || 'Securing AI line...';
+      el.tsPill.classList.remove('hidden');
+    }
+
+    function hideTurnstilePill() {
+      if (!el.tsPill) return;
+      el.tsPill.classList.add('hidden');
+    }
+
+    function expandTurnstileWrap() {
+      clearTimeout(turnstileHideTimer);
+      turnstileHideTimer = null;
+      el.tsWrap.classList.remove('hidden', 'collapsed');
+    }
+
+    function collapseTurnstileWrap(hideAfterMs) {
+      clearTimeout(turnstileHideTimer);
+      turnstileHideTimer = null;
+      el.tsWrap.classList.add('collapsed');
+      if (hideAfterMs === 0) {
+        el.tsWrap.classList.add('hidden');
+      } else if (hideAfterMs > 0) {
+        turnstileHideTimer = setTimeout(() => {
+          if (turnstileToken) el.tsWrap.classList.add('hidden');
+        }, hideAfterMs);
+      }
+    }
+
+    function prepareTurnstileContainer() {
+      clearTimeout(turnstileHideTimer);
+      turnstileHideTimer = null;
+      el.tsWrap.classList.remove('hidden');
+      el.tsWrap.classList.add('collapsed');
+    }
+
+    function resolveTurnstileWaiters(token) {
+      if (turnstileWaiters.size === 0) return;
+      const pending = Array.from(turnstileWaiters);
+      turnstileWaiters.clear();
+      pending.forEach((resolve) => {
+        try { resolve(token); } catch (_) {}
+      });
+    }
+
+    function resetTurnstile() {
+      turnstileToken = null;
+      turnstileError = false;
+      turnstileExpired = false;
+      turnstileConsumed = false;
+      if (!config.turnstile_required || !config.turnstile_site_key) return;
+      if (turnstileLoadFailed) return;
+      prepareTurnstileContainer();
+      showTurnstilePill('Securing AI line...');
+      if (window.turnstile && turnstileWidget !== null) {
+        turnstileInitializing = true;
+        try {
+          window.turnstile.reset(turnstileWidget);
+        } catch (_) {
+          turnstileInitializing = false;
+          turnstileError = true;
+          hideTurnstilePill();
+        }
+      } else {
+        renderTurnstile();
+      }
+    }
+
+    function renderTurnstile() {
+      if (turnstileWidget !== null || turnstileScriptLoading) return;
+      turnstileScriptLoading = true;
+      turnstileInitializing = true;
+      turnstileError = false;
+      turnstileLoadFailed = false;
+      prepareTurnstileContainer();
+      showTurnstilePill('Securing AI line...');
+
+      let d = $('turnstile');
+      if (!d) {
+        d = document.createElement('div');
+        d.id = 'turnstile';
+        el.tsWrap.appendChild(d);
+      }
+
+      const mountWidget = () => {
+        turnstileScriptLoading = false;
+        if (!window.turnstile || turnstileWidget !== null) return;
+        try {
+          turnstileWidget = window.turnstile.render(d, {
+            sitekey: config.turnstile_site_key,
+            theme: 'light',
+            size: 'normal',
+            appearance: 'interaction-only',
+            execution: 'render',
+            callback: (token) => {
+              turnstileToken = token;
+              turnstileInitializing = false;
+              turnstileError = false;
+              turnstileExpired = false;
+              turnstileConsumed = false;
+              hideTurnstilePill();
+              collapseTurnstileWrap(220);
+              resolveTurnstileWaiters(token);
+            },
+            'before-interactive-callback': () => {
+              expandTurnstileWrap();
+              showTurnstilePill('Complete quick verification...');
+            },
+            'after-interactive-callback': () => {
+              collapseTurnstileWrap(0);
+              if (!turnstileToken) showTurnstilePill('Securing AI line...');
+            },
+            'expired-callback': () => {
+              turnstileToken = null;
+              turnstileExpired = true;
+              turnstileInitializing = false;
+              if (isStarting) {
+                resetTurnstile();
+              } else {
+                hideTurnstilePill();
+                collapseTurnstileWrap(0);
+              }
+            },
+            'timeout-callback': () => {
+              turnstileToken = null;
+              turnstileError = true;
+              turnstileInitializing = false;
+              hideTurnstilePill();
+              collapseTurnstileWrap(0);
+              resolveTurnstileWaiters(null);
+            },
+            'error-callback': () => {
+              turnstileToken = null;
+              turnstileError = true;
+              turnstileInitializing = false;
+              hideTurnstilePill();
+              collapseTurnstileWrap(0);
+              resolveTurnstileWaiters(null);
+            },
+          });
+        } catch (_) {
+          turnstileInitializing = false;
+          turnstileLoadFailed = true;
+          hideTurnstilePill();
+          collapseTurnstileWrap(0);
+          resolveTurnstileWaiters(null);
+        }
+      };
+
+      if (window.turnstile) {
+        mountWidget();
+        return;
+      }
+
+      const s = document.createElement('script');
+      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      s.async = true;
+      s.onload = mountWidget;
+      s.onerror = () => {
+        turnstileScriptLoading = false;
+        turnstileInitializing = false;
+        turnstileLoadFailed = true;
+        hideTurnstilePill();
+        collapseTurnstileWrap(0);
+        resolveTurnstileWaiters(null);
+      };
+      document.head.appendChild(s);
+    }
+
+    function waitForTurnstile(timeoutMs, myGen) {
+      if (turnstileToken) return Promise.resolve(turnstileToken);
+      if (turnstileLoadFailed) return Promise.resolve(null);
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = (token) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          turnstileWaiters.delete(onToken);
+          resolve(token);
+        };
+        const onToken = (token) => {
+          if (myGen !== callGeneration) finish(null);
+          else finish(token);
+        };
+        turnstileWaiters.add(onToken);
+        const timer = setTimeout(() => finish(null), timeoutMs);
+      });
+    }
+
     // ---------- Public config ----------
     async function loadConfig() {
       try {
@@ -318,43 +688,12 @@
         Object.assign(config, c);
         applyMaxSeconds(config.max_seconds);
         if (config.turnstile_required && config.turnstile_site_key) {
-          el.tsWrap.classList.remove('hidden');
           renderTurnstile();
         }
       } catch (_) {
         showBanner('err', 'Could not reach the AI service. Please try again later.');
-        disableStart();
+        setStage('idle');
       }
-    }
-
-    function resetTurnstile() {
-      turnstileToken = null;
-      try {
-        if (window.turnstile && turnstileWidget !== null) {
-          window.turnstile.reset(turnstileWidget);
-        }
-      } catch (_) {}
-    }
-
-    function renderTurnstile() {
-      const d = document.createElement('div');
-      d.id = 'turnstile';
-      el.tsWrap.appendChild(d);
-      window.onbeforeunload = null;
-      const s = document.createElement('script');
-      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js' + (config.turnstile_site_key ? `?render=explicit` : '');
-      s.async = true;
-      s.onload = () => {
-        if (window.turnstile) {
-          turnstileWidget = window.turnstile.render(d, {
-            sitekey: config.turnstile_site_key,
-            callback: (token) => { turnstileToken = token; },
-            'expired-callback': () => { turnstileToken = null; },
-            'error-callback': () => { turnstileToken = null; },
-          });
-        }
-      };
-      document.head.appendChild(s);
     }
 
     // ---------- UI helpers ----------
@@ -369,24 +708,29 @@
       el.stage.dataset.state = state;
       if (statusText !== undefined) el.status.textContent = statusText;
       if (hintText !== undefined) el.hint.textContent = hintText;
-      const active = state === 'listening' || state === 'speaking' || state === 'connecting';
-      el.mic.setAttribute('aria-label', active ? 'End voice call' : 'Start voice call');
-      if (state === 'listening' || state === 'speaking') {
-        el.micIcon.innerHTML = '<rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none"/>';
+
+      const active = state === 'connecting' || state === 'listening' || state === 'speaking';
+      if (active) {
+        // Never show a disabled "Start Call" button during a call or setup.
+        el.start.hidden = true;
+        el.start.style.display = 'none';
+        el.end.hidden = false;
+        el.end.disabled = false;
+        el.end.style.display = 'inline-flex';
+        el.mic.disabled = false;
+        el.mic.setAttribute('aria-label', 'End voice call');
+        el.lang.disabled = true;
       } else {
-        el.micIcon.innerHTML = '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>';
+        el.end.hidden = true;
+        el.end.style.display = 'none';
+        el.start.hidden = false;
+        el.start.style.display = 'inline-flex';
+        el.start.disabled = !config.enabled;
+        el.mic.disabled = !config.enabled;
+        el.mic.setAttribute('aria-label', 'Start voice call');
+        el.lang.disabled = false;
+        resetWaveformVisuals();
       }
-      el.end.style.display = (state === 'listening' || state === 'speaking') ? '' : 'none';
-    }
-    function disableStart() {
-      el.start.disabled = true;
-      el.mic.disabled = true;
-      el.lang.disabled = true;
-    }
-    function enableStart() {
-      el.start.disabled = !config.enabled;
-      el.mic.disabled = !config.enabled;
-      el.lang.disabled = false;
     }
 
     function appendCaption(role, text) {
@@ -396,10 +740,13 @@
       el.capEmpty.classList.add('hidden');
       const row = document.createElement('div');
       row.className = `cap-row ${role === 'user' ? 'user' : 'assistant'}`;
-      row.innerHTML = `<span class="cap-sender">${role === 'user' ? 'You' : 'Assistant'}</span>`;
+      const sender = document.createElement('span');
+      sender.className = 'cap-sender';
+      sender.textContent = role === 'user' ? 'You' : 'Assistant';
       const b = document.createElement('div');
       b.className = 'cap-bubble';
       b.textContent = cleaned;
+      row.appendChild(sender);
       row.appendChild(b);
       el.caps.appendChild(row);
       el.caps.scrollTop = el.caps.scrollHeight;
@@ -425,27 +772,111 @@
         wrapShown = true;
       }
     }
-    function stopTimer() { clearInterval(timerInterval); timerInterval = null; }
+    function stopTimer() {
+      if (timerInterval !== null) {
+        clearInterval(timerInterval);
+        timerInterval = null;
+      }
+    }
+    function resetTimerUI() {
+      stopTimer();
+      el.timerPill.classList.add('hidden');
+      el.timerPill.classList.remove('warn');
+      el.timerText.textContent = formatDuration(config.max_seconds);
+    }
+
+    // ---------- Live 5-bar waveform (Web Audio AnalyserNode) ----------
+    let micAnalyser = null, outAnalyser = null, outGain = null;
+    let micFreqData = null, outFreqData = null;
+    let waveRafId = null;
+    const BAR_WEIGHTS = [0.68, 0.92, 1.0, 0.92, 0.68];
+    const BAR_BINS = [2, 5, 9, 14, 20];
+
+    function resetWaveformVisuals() {
+      if (el.stage) el.stage.style.setProperty('--orb-energy', '0');
+      el.waveBars.forEach((bar) => {
+        bar.style.height = '';
+      });
+    }
+
+    function stopWaveformLoop() {
+      if (waveRafId !== null) {
+        cancelAnimationFrame(waveRafId);
+        waveRafId = null;
+      }
+      resetWaveformVisuals();
+    }
+
+    function startWaveformLoop() {
+      stopWaveformLoop();
+      const tick = (ts) => {
+        const state = el.stage.dataset.state;
+        if (state !== 'listening' && state !== 'speaking') {
+          waveRafId = null;
+          resetWaveformVisuals();
+          return;
+        }
+        const useOutput = (state === 'speaking' || activeSources.size > 0) && outAnalyser && outFreqData;
+        const analyser = useOutput ? outAnalyser : micAnalyser;
+        const data = useOutput ? outFreqData : micFreqData;
+
+        let energy = 0;
+        if (analyser && data) {
+          analyser.getByteFrequencyData(data);
+          let sum = 0;
+          for (let i = 0; i < el.waveBars.length; i++) {
+            const center = BAR_BINS[i];
+            const b0 = data[Math.max(0, center - 1)] || 0;
+            const b1 = data[Math.min(data.length - 1, center)] || 0;
+            const b2 = data[Math.min(data.length - 1, center + 1)] || 0;
+            const raw = (b0 + b1 * 2 + b2) / 4;
+            const norm = Math.min(1, raw / 185);
+            sum += norm;
+            const ambient = (Math.sin(ts * 0.0055 + i * 0.85) + 1) * 0.08;
+            const level = Math.min(1, Math.max(ambient, norm * 1.15));
+            const px = Math.round(9 + level * 26 * BAR_WEIGHTS[i]);
+            el.waveBars[i].style.height = `${px}px`;
+          }
+          energy = Math.min(1, (sum / el.waveBars.length) * 1.35);
+        } else {
+          for (let i = 0; i < el.waveBars.length; i++) {
+            const wave = (Math.sin(ts * 0.006 + i * 0.9) + 1) * 0.5;
+            el.waveBars[i].style.height = `${Math.round(10 + wave * 12 * BAR_WEIGHTS[i])}px`;
+          }
+        }
+        el.stage.style.setProperty('--orb-energy', energy.toFixed(3));
+        waveRafId = requestAnimationFrame(tick);
+      };
+      waveRafId = requestAnimationFrame(tick);
+    }
 
     // ---------- Audio (raw s16le PCM, mirrors dev.html) ----------
     let SR = 16000;
     let audioCtx = null, ws = null, processor = null, source = null, silentGain = null, stream = null;
     let isVoiceActive = false, isStarting = false, nextPlayTime = 0;
     let activeSources = new Set(), oddByte = null, speakingTimer = null;
+    let callGeneration = 0, tokenAbortController = null, pendingAutoCloseTimer = null;
 
     function createAudioContext() {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       try { return new Ctx({ sampleRate: SR }); } catch (_) { return new Ctx(); }
     }
+
     function clearQueuedAudio() {
-      for (const s of activeSources) { try { s.stop(); } catch (_) {} try { s.disconnect(); } catch (_) {} }
+      for (const s of activeSources) {
+        try { s.onended = null; } catch (_) {}
+        try { s.stop(); } catch (_) {}
+        try { s.disconnect(); } catch (_) {}
+      }
       activeSources.clear();
       clearTimeout(speakingTimer);
+      speakingTimer = null;
       nextPlayTime = audioCtx ? audioCtx.currentTime : 0;
       if (isVoiceActive) setStage('listening', 'Listening…', 'Speak naturally — you can interrupt anytime.');
     }
+
     function playPcmChunk(ab) {
-      if (!audioCtx) return;
+      if (!audioCtx || !isVoiceActive) return;
       if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
       let bytes = new Uint8Array(ab);
       if (oddByte !== null) {
@@ -463,7 +894,8 @@
       const buf = audioCtx.createBuffer(1, f32.length, SR);
       buf.copyToChannel(f32, 0);
       const src = audioCtx.createBufferSource();
-      src.buffer = buf; src.connect(audioCtx.destination);
+      src.buffer = buf;
+      src.connect(outGain || audioCtx.destination);
       const now = audioCtx.currentTime;
       if (nextPlayTime < now) nextPlayTime = now + 0.02;
       activeSources.add(src);
@@ -473,7 +905,9 @@
         if (activeSources.size === 0 && isVoiceActive) {
           clearTimeout(speakingTimer);
           speakingTimer = setTimeout(() => {
-            if (activeSources.size === 0 && isVoiceActive) setStage('listening', 'Listening…', 'Speak naturally — you can interrupt anytime.');
+            if (activeSources.size === 0 && isVoiceActive) {
+              setStage('listening', 'Listening…', 'Speak naturally — you can interrupt anytime.');
+            }
           }, 220);
         }
       };
@@ -483,14 +917,84 @@
     }
 
     function stopAudio() {
-      try { if (processor) processor.disconnect(); } catch (_) {}
+      stopWaveformLoop();
+      for (const s of activeSources) {
+        try { s.onended = null; } catch (_) {}
+        try { s.stop(); } catch (_) {}
+        try { s.disconnect(); } catch (_) {}
+      }
+      activeSources.clear();
+      clearTimeout(speakingTimer);
+      speakingTimer = null;
+      try { if (processor) { processor.onaudioprocess = null; processor.disconnect(); } } catch (_) {}
       try { if (silentGain) silentGain.disconnect(); } catch (_) {}
       try { if (source) source.disconnect(); } catch (_) {}
-      try { if (stream) stream.getTracks().forEach(t => t.stop()); } catch (_) {}
-      const ctx = audioCtx; audioCtx = null;
-      if (ctx) { try { ctx.close(); } catch (_) {} }
+      try { if (micAnalyser) micAnalyser.disconnect(); } catch (_) {}
+      try { if (outGain) outGain.disconnect(); } catch (_) {}
+      try { if (outAnalyser) outAnalyser.disconnect(); } catch (_) {}
+      try {
+        if (stream) stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+      } catch (_) {}
+      const ctx = audioCtx;
+      audioCtx = null;
+      if (ctx) {
+        try {
+          if (ctx.state !== 'closed') ctx.close().catch(() => {});
+        } catch (_) {}
+      }
       processor = silentGain = source = stream = null;
-      oddByte = null; nextPlayTime = 0;
+      micAnalyser = outAnalyser = outGain = null;
+      micFreqData = outFreqData = null;
+      oddByte = null;
+      nextPlayTime = 0;
+    }
+
+    function closeSocketCleanly(reason) {
+      const socket = ws;
+      ws = null;
+      if (!socket) return;
+      try {
+        socket.onopen = null;
+        socket.onmessage = null;
+        socket.onclose = null;
+        socket.onerror = null;
+      } catch (_) {}
+      try {
+        if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+          socket.close(1000, reason || 'call_ended');
+        }
+      } catch (_) {}
+    }
+
+    function cleanupCallResources(reason) {
+      callGeneration += 1;
+      clearTimeout(pendingAutoCloseTimer);
+      pendingAutoCloseTimer = null;
+      if (tokenAbortController) {
+        try { tokenAbortController.abort(); } catch (_) {}
+        tokenAbortController = null;
+      }
+      isVoiceActive = false;
+      isStarting = false;
+      resolveTurnstileWaiters(null);
+      stopTimer();
+      closeSocketCleanly(reason);
+      stopAudio();
+    }
+
+    function resetToIdle(statusText, hintText) {
+      resetTimerUI();
+      setStage(
+        'idle',
+        statusText !== undefined ? statusText : 'Tap Start to talk to our AI',
+        hintText !== undefined ? hintText : idleHintText(),
+      );
+    }
+
+    function hasActiveResources() {
+      return Boolean(
+        isVoiceActive || isStarting || ws || stream || audioCtx || timerInterval !== null || tokenAbortController
+      );
     }
 
     // ---------- Call flow ----------
@@ -500,75 +1004,112 @@
         showBanner('err', 'The AI receptionist is not enabled on this site yet. Please try again later.');
         return;
       }
+      clearTimeout(pendingAutoCloseTimer);
+      pendingAutoCloseTimer = null;
+
+      const myGen = ++callGeneration;
       isStarting = true;
-      disableStart();
       hideBanner();
       setStage('connecting', 'Connecting…', 'Requesting a secure AI line for you.');
 
-      // 1) Mic permission (fail fast with a friendly message).
+      // 1) AudioContext + microphone permission (fail fast with a friendly message).
       let ctx;
       try {
         ctx = createAudioContext();
         audioCtx = ctx;
         await ctx.resume().catch(() => {});
       } catch (_) {
-        isStarting = false;
-        setStage('idle', 'Audio not supported', 'Please try in Chrome, Safari, or Edge.');
+        if (myGen !== callGeneration) return;
+        cleanupCallResources('audio_error');
+        resetToIdle('Audio not supported', 'Please try in Chrome, Safari, or Edge.');
         showBanner('err', 'Your browser could not start audio. Please try a modern browser.');
         return;
       }
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, sampleRate: SR },
-        });
-      } catch (_) {
+      if (myGen !== callGeneration) {
         stopAudio();
-        isStarting = false;
-        setStage('idle', 'Microphone blocked', 'Allow microphone access, then tap Start Call again.');
-        showBanner('err', 'Microphone permission was denied. Enable it in your browser and try again.');
         return;
       }
 
-      // 2) Optional Turnstile token.
+      let micStream;
+      try {
+        micStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, sampleRate: SR },
+        });
+      } catch (_) {
+        if (myGen !== callGeneration) return;
+        cleanupCallResources('mic_denied');
+        resetToIdle('Microphone blocked', 'Allow microphone access, then tap Start Call again.');
+        showBanner('err', 'Microphone permission was denied. Enable it in your browser and try again.');
+        return;
+      }
+      if (myGen !== callGeneration) {
+        try { micStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} }); } catch (_) {}
+        return;
+      }
+      stream = micStream;
+
+      // 2) Optional Cloudflare Turnstile token (invisible / interaction-only).
       if (config.turnstile_required && !turnstileToken) {
-        resetTurnstile();
-        showBanner('info', 'Verifying you are human — please complete the quick check…');
-        // Wait (bounded) for the Turnstile callback to supply a token.
-        const t0 = Date.now();
-        while (!turnstileToken && Date.now() - t0 < 30000) await new Promise(r => setTimeout(r, 250));
-        if (!turnstileToken) {
-          stopAudio();
-          isStarting = false;
-          enableStart();
-          setStage('idle', 'Verification needed', 'Complete the human check, then tap Start Call again.');
+        if (turnstileLoadFailed) {
+          cleanupCallResources('turnstile_load_failed');
+          resetToIdle('Security check unavailable', 'Please refresh and try again.');
+          showBanner('err', 'Security verification could not load. Please check your connection or blocker settings.');
+          return;
+        }
+        showTurnstilePill('Securing AI line...');
+        if (turnstileWidget !== null && (turnstileError || turnstileExpired || turnstileConsumed || !turnstileInitializing)) {
+          resetTurnstile();
+        } else if (turnstileWidget === null && !turnstileScriptLoading) {
+          renderTurnstile();
+        }
+        const tok = await waitForTurnstile(30000, myGen);
+        if (myGen !== callGeneration) return;
+        if (!tok) {
+          hideTurnstilePill();
+          cleanupCallResources('turnstile_failed');
+          resetToIdle('Verification needed', 'Please tap Start Call to retry the security check.');
+          showBanner('err', 'Security verification did not complete. Please try again.');
           return;
         }
       }
 
       // 3) Fetch a single-use call token from the server.
       const failStart = (statusLabel, hintLabel, bannerMsg, shouldResetTurnstile) => {
-        stopAudio();
-        isStarting = false;
+        if (myGen !== callGeneration) return;
+        cleanupCallResources('token_error');
         if (shouldResetTurnstile && config.turnstile_required) resetTurnstile();
-        enableStart();
-        setStage('idle', statusLabel, hintLabel);
+        resetToIdle(statusLabel, hintLabel);
         showBanner('err', bannerMsg);
       };
+
+      const usedTurnstileToken = turnstileToken || null;
       const tokenPayload = {
-        turnstile_token: turnstileToken || null,
+        turnstile_token: usedTurnstileToken,
         language: el.lang.value,
       };
       if (NICHE) tokenPayload.niche = NICHE;
       if (PARENT_ORIGIN) tokenPayload.parent_origin = PARENT_ORIGIN;
 
+      if (usedTurnstileToken) {
+        // Turnstile tokens are single-use; clear immediately so an aborted
+        // or retried call never replays a potentially consumed token.
+        turnstileToken = null;
+        turnstileConsumed = true;
+      }
+
+      const controller = new AbortController();
+      tokenAbortController = controller;
       let tokenResp;
       try {
         const r = await fetch('/api/widget/token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'omit',
+          signal: controller.signal,
           body: JSON.stringify(tokenPayload),
         });
+        if (tokenAbortController === controller) tokenAbortController = null;
+        if (myGen !== callGeneration) return;
         tokenResp = await r.json().catch(() => ({}));
         if (r.status === 429) {
           failStart(
@@ -624,7 +1165,9 @@
           );
           return;
         }
-      } catch (_) {
+      } catch (err) {
+        if (tokenAbortController === controller) tokenAbortController = null;
+        if (myGen !== callGeneration || (err && err.name === 'AbortError')) return;
         failStart(
           'Connection error',
           'Please check your connection and try again.',
@@ -634,13 +1177,31 @@
         return;
       }
 
+      if (myGen !== callGeneration) return;
+
       if (Number.isFinite(Number(tokenResp.wrap_up_seconds)) && Number(tokenResp.wrap_up_seconds) > 0) {
         config.wrap_up_seconds = Number(tokenResp.wrap_up_seconds);
       }
       applyMaxSeconds(Number(tokenResp.max_seconds) || config.max_seconds);
 
-      // 4) Open the dedicated public voice websocket with the single-use token.
+      // 4) Build audio graph with live AnalyserNodes for mic input & AI output.
       source = audioCtx.createMediaStreamSource(stream);
+
+      micAnalyser = audioCtx.createAnalyser();
+      micAnalyser.fftSize = 128;
+      micAnalyser.smoothingTimeConstant = 0.72;
+      micFreqData = new Uint8Array(micAnalyser.frequencyBinCount);
+      source.connect(micAnalyser);
+
+      outGain = audioCtx.createGain();
+      outGain.gain.value = 1;
+      outAnalyser = audioCtx.createAnalyser();
+      outAnalyser.fftSize = 128;
+      outAnalyser.smoothingTimeConstant = 0.68;
+      outFreqData = new Uint8Array(outAnalyser.frequencyBinCount);
+      outGain.connect(outAnalyser);
+      outAnalyser.connect(audioCtx.destination);
+
       processor = audioCtx.createScriptProcessor(4096, 1, 1);
       silentGain = audioCtx.createGain();
       silentGain.gain.value = 0;
@@ -678,14 +1239,17 @@
       startTimer();
 
       socket.onopen = () => {
+        if (myGen !== callGeneration || ws !== socket) return;
         isStarting = false;
         isVoiceActive = true;
         nextPlayTime = audioCtx ? audioCtx.currentTime : 0;
         setStage('listening', 'Connecting to your AI receptionist…', 'Please wait a moment for the greeting.');
         el.caps.classList.remove('hidden');
+        startWaveformLoop();
       };
 
       socket.onmessage = (ev) => {
+        if (myGen !== callGeneration || ws !== socket) return;
         if (typeof ev.data === 'string') {
           let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
           if (m.type === 'transcript') appendCaption('user', m.text);
@@ -702,11 +1266,11 @@
           else if (m.type === 'session_ended') {
             onCallEnded(m.reason === 'time_limit'
               ? 'Time limit reached — we saved everything we noted. Our team will call you to confirm.'
-              : 'Call ended.');
+              : 'Call ended.', { autoClose: true });
           }
-          else if (m.type === 'end') onCallEnded('Call ended.');
+          else if (m.type === 'end') onCallEnded('Call ended.', { autoClose: true });
           else if (m.type === 'error') {
-            onCallEnded(null);
+            onCallEnded(null, { autoClose: false });
             showBanner('err', m.message || 'The AI call could not be started. Please try again.');
           }
         } else if (ev.data instanceof ArrayBuffer) {
@@ -715,62 +1279,98 @@
       };
 
       socket.onclose = (ev) => {
+        if (myGen !== callGeneration || ws !== socket) return;
         if (ev.code === 1008) {
-          onCallEnded(null);
+          onCallEnded(null, { autoClose: false });
           showBanner('err', 'This call was not authorized on this website. Please refresh and try again.');
           return;
         }
-        if (isVoiceActive || isStarting) onCallEnded('Call ended. Our team will follow up shortly.');
-      };
-      socket.onerror = () => {
         if (isVoiceActive || isStarting) {
-          onCallEnded(null);
+          onCallEnded('Call ended. Our team will follow up shortly.', { autoClose: true });
+        }
+      };
+
+      socket.onerror = () => {
+        if (myGen !== callGeneration || ws !== socket) return;
+        if (isVoiceActive || isStarting) {
+          onCallEnded(null, { autoClose: false });
           showBanner('err', 'Connection lost. Please check your network and try again.');
         }
       };
     }
 
-    function onCallEnded(message) {
-      if (!isVoiceActive && !isStarting && message === null && !ws) return;
-      isVoiceActive = false;
-      isStarting = false;
-      stopTimer();
-      try { if (ws && ws.readyState === WebSocket.OPEN) ws.close(); } catch (_) {}
-      ws = null;
-      stopAudio();
-      el.timerPill.classList.add('hidden');
-      el.timerPill.classList.remove('warn');
-      el.start.disabled = false;
-      el.mic.disabled = false;
-      el.lang.disabled = false;
-      setStage('ended', 'All done', 'Tap Start Call to begin a new conversation.');
+    function sendEndSignal() {
+      try {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'end' }));
+        }
+      } catch (_) {}
+    }
+
+    function onCallEnded(message, opts) {
+      const autoClose = Boolean(opts && opts.autoClose);
+      if (!hasActiveResources() && message === null) return;
+      cleanupCallResources('session_ended');
+      if (config.turnstile_required && turnstileConsumed) {
+        resetTurnstile();
+      }
+      resetToIdle('Tap Start to talk to our AI', idleHintText());
       if (message) showBanner('ok', message);
-      // Ask the host page to close the panel after a short moment so the user
-      // can read the final message.
-      setTimeout(() => {
-        try { window.parent.postMessage({ type: 'voicedesk-close' }, '*'); } catch (_) {}
-      }, 6000);
+      if (autoClose) {
+        pendingAutoCloseTimer = setTimeout(() => {
+          pendingAutoCloseTimer = null;
+          try { window.parent.postMessage({ type: 'voicedesk-close' }, PARENT_ORIGIN || '*'); } catch (_) {}
+        }, 6000);
+      }
     }
 
     function endCallNow() {
-      try { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'end' })); } catch (_) {}
-      onCallEnded('Call ended. We will follow up with your team shortly.');
+      sendEndSignal();
+      cleanupCallResources('user_ended');
+      if (config.turnstile_required && turnstileConsumed) {
+        resetTurnstile();
+      }
+      resetToIdle('Tap Start to talk to our AI', idleHintText());
+      showBanner('ok', 'Call ended.');
+    }
+
+    function endCallOnClose(opts) {
+      const silent = Boolean(opts && opts.silent);
+      clearTimeout(pendingAutoCloseTimer);
+      pendingAutoCloseTimer = null;
+      if (!hasActiveResources()) {
+        resetTimerUI();
+        return;
+      }
+      sendEndSignal();
+      cleanupCallResources('popup_closed');
+      resetToIdle('Tap Start to talk to our AI', idleHintText());
+      if (silent) hideBanner();
     }
 
     // ---------- Wire up ----------
     if (DEFAULT_LANG && ['hi-IN', 'mr-IN', 'en-IN'].includes(DEFAULT_LANG)) el.lang.value = DEFAULT_LANG;
     el.lang.value = el.lang.value || 'hi-IN';
-    el.mic.addEventListener('click', () => (isVoiceActive ? endCallNow() : startCall()));
+
+    el.mic.addEventListener('click', () => ((isVoiceActive || isStarting) ? endCallNow() : startCall()));
     el.start.addEventListener('click', startCall);
     el.end.addEventListener('click', endCallNow);
-    window.addEventListener('beforeunload', () => { stopAudio(); try { ws && ws.close(); } catch (_) {} });
+
+    window.addEventListener('message', (ev) => {
+      if (!ev.data || ev.data.type !== 'voicedesk:end-call') return;
+      if (PARENT_ORIGIN && ev.origin !== PARENT_ORIGIN && ev.origin !== location.origin) return;
+      endCallOnClose({ silent: false });
+    });
+    window.addEventListener('pagehide', () => endCallOnClose({ silent: true }));
+    window.addEventListener('beforeunload', () => endCallOnClose({ silent: true }));
 
     applyHeader();
     loadConfig().then(() => {
-      el.mic.disabled = !config.enabled;
-      el.start.disabled = !config.enabled;
       if (!config.enabled) {
+        setStage('idle');
         showBanner('err', 'The AI receptionist is not enabled for this website yet. Please contact the site owner.');
+      } else if (!isVoiceActive && !isStarting) {
+        setStage('idle');
       }
     });
   })();

@@ -498,6 +498,15 @@ class TestWidgetScriptOrigin(WidgetBase):
         # about) — the token `sandbox` does not appear anywhere in the source.
         self.assertNotIn("sandbox", body)
 
+    def test_widget_js_orb_and_close_postmessage(self):
+        body = self._body().text
+        self.assertIn("voicedesk:end-call", body)
+        self.assertIn("postMessage({ type: 'voicedesk:end-call' }, widgetOrigin)", body)
+        self.assertIn("function toggle()", body)
+        self.assertIn("orb-ring", body)
+        self.assertIn("orb-eq", body)
+        self._assert_valid_js(body.encode("utf-8"))
+
     def test_loopback_host_is_never_injected(self):
         # Even a raw loopback Host must not leak into the served script:
         # the helper yields "" so the client derives the origin from the
@@ -675,6 +684,16 @@ class TestWidgetFrameEndToEnd(WidgetBase):
             self.assertNotIn("90-second", frame_resp.text)
             self.assertNotIn("__WIDGET_MAX_SECONDS__", frame_resp.text)
             self.assertNotIn("__WIDGET_MAX_TIMER__", frame_resp.text)
+            # Cleanup, End Call button, Turnstile invisible pill, and live 5-bar orb waveform.
+            self.assertIn("voicedesk:end-call", frame_resp.text)
+            self.assertIn("pagehide", frame_resp.text)
+            self.assertIn("beforeunload", frame_resp.text)
+            self.assertIn("Securing AI line...", frame_resp.text)
+            self.assertIn("appearance: 'interaction-only'", frame_resp.text)
+            self.assertIn("createAnalyser()", frame_resp.text)
+            self.assertEqual(frame_resp.text.count('class="wbar"'), 5)
+            self.assertIn("el.start.hidden = true;", frame_resp.text)
+            self.assertIn("el.end.hidden = false;", frame_resp.text)
             self._assert_inline_js_valid(frame_resp.text)
 
             # 2) POST /api/widget/token with exact widget-frame payload shape and
