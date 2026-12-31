@@ -2069,6 +2069,169 @@
       background: var(--surface-sunken);
     }
 
+    /* Phase 2B: AI Autofill, Voice Quota Bar & Inline Webhook Status */
+    .input-with-action {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .input-with-action .input {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .btn-ai {
+      background: var(--primary-soft);
+      border-color: rgba(79, 70, 229, 0.3);
+      color: var(--primary-text);
+      height: 38px;
+      padding: 0 13px;
+      flex-shrink: 0;
+    }
+    .btn-ai:hover:not(:disabled) {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+      box-shadow: 0 4px 12px var(--primary-ring);
+    }
+    [data-theme="dark"] .btn-ai {
+      border-color: rgba(129, 140, 248, 0.38);
+    }
+
+    .btn-test-webhook {
+      height: 38px;
+      padding: 0 13px;
+      flex-shrink: 0;
+    }
+
+    .client-usage {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-sunken);
+      border: 1px solid var(--border);
+    }
+
+    .client-usage-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      line-height: 1.3;
+    }
+
+    .client-usage-label {
+      font-weight: 600;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .client-usage-label.is-warn { color: var(--warning-text); }
+    .client-usage-label.is-full { color: var(--danger-text); }
+
+    .client-usage-pct {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .client-usage-pct.is-warn { color: var(--warning-text); }
+
+    .usage-track {
+      height: 6px;
+      border-radius: var(--radius-full);
+      background: var(--border);
+      overflow: hidden;
+    }
+    [data-theme="dark"] .usage-track {
+      background: #1e293b;
+    }
+
+    .usage-fill {
+      height: 100%;
+      border-radius: var(--radius-full);
+      background: linear-gradient(90deg, var(--primary) 0%, #818cf8 100%);
+      transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1), background 180ms ease;
+    }
+    .usage-fill.is-warn {
+      background: linear-gradient(90deg, #d97706 0%, #f59e0b 100%);
+    }
+    .usage-fill.is-full {
+      background: linear-gradient(90deg, #dc2626 0%, #ef4444 100%);
+    }
+    .usage-fill.is-unlimited {
+      background: linear-gradient(90deg, rgba(99, 102, 241, 0.55) 0%, rgba(129, 140, 248, 0.35) 100%);
+    }
+
+    .pill-quota-full {
+      font-size: 10.5px;
+      padding: 2px 8px;
+      gap: 4px;
+    }
+
+    .usage-reset-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-sunken);
+      border: 1px solid var(--border);
+    }
+
+    .usage-reset-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .usage-reset-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .usage-reset-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .webhook-test-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 4px;
+      padding: 5px 10px;
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.35;
+      border: 1px solid transparent;
+      word-break: break-word;
+      max-width: 100%;
+    }
+    .webhook-test-status.is-ok {
+      background: var(--success-soft);
+      border-color: var(--success-border);
+      color: var(--success-text);
+    }
+    .webhook-test-status.is-err {
+      background: var(--danger-soft);
+      border-color: var(--danger-border);
+      color: var(--danger-text);
+    }
+    .webhook-test-status.is-warn {
+      background: var(--warning-soft);
+      border-color: var(--warning-border);
+      color: var(--warning-text);
+    }
+
     /* Spinner */
     .spin {
       animation: spin 0.8s linear infinite;
@@ -2155,6 +2318,11 @@
       .clients-grid { grid-template-columns: minmax(0, 1fr); }
       .modal-header, .modal-body, .modal-footer { padding-left: 16px; padding-right: 16px; }
       .status-pill .status-text-long { display: none; }
+    }
+
+    @media (max-width: 560px) {
+      .input-with-action { flex-direction: column; align-items: stretch; }
+      .btn-ai, .btn-test-webhook { width: 100%; }
     }
 
     @media (max-width: 480px) {
@@ -2879,7 +3047,18 @@
 
           <div class="field">
             <label for="clientAllowedOrigins">Website URL / Allowed Origin</label>
-            <input type="text" class="input" id="clientAllowedOrigins" placeholder="https://clinic.softwarepro.online" maxlength="2048" />
+            <div class="input-with-action">
+              <input type="text" class="input" id="clientAllowedOrigins" placeholder="https://clinic.softwarepro.online" maxlength="2048" />
+              <button type="button" class="btn btn-ai" id="autofillClientBtn" title="Scan website URL and auto-fill Business Name, Niche, Brand Color, and Custom AI Prompt">
+                <svg id="autofillIconIdle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3Z"/>
+                </svg>
+                <svg id="autofillIconSpin" class="spin hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
+                </svg>
+                <span id="autofillBtnLabel">Auto-Fill with AI</span>
+              </button>
+            </div>
             <span class="field-hint">Accepts full URLs (normalized automatically to origin). Separate multiple domains with commas, or leave blank to pitch via Demo Link first.</span>
           </div>
 
@@ -2935,6 +3114,27 @@
             </div>
           </div>
 
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="clientMonthlyVoiceLimit">Monthly Voice Limit (mins)</label>
+              <input type="number" class="input tabular" id="clientMonthlyVoiceLimit" value="150" min="0" max="1000000" step="1" required />
+              <span class="field-hint">Auto-switches to Chat-Only when reached. Set 0 for unlimited.</span>
+            </div>
+            <div class="field">
+              <label for="clientNotifyPhone">Owner WhatsApp Number <span style="font-weight:400;color:var(--text-muted);">(optional)</span></label>
+              <input type="tel" class="input tabular" id="clientNotifyPhone" maxlength="32" placeholder="e.g. 919876543210" autocomplete="tel" />
+              <span class="field-hint">Digits with country code (e.g. <code>919876543210</code>) for 1-click lead forwarding.</span>
+            </div>
+          </div>
+
+          <div class="usage-reset-row hidden" id="clientUsageResetRow">
+            <div class="usage-reset-meta">
+              <span class="usage-reset-title" id="clientUsageResetSummary">0 / 150 mins used this month</span>
+              <span class="usage-reset-sub" id="clientUsageResetMonth">Resets automatically each calendar month (UTC).</span>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="resetVoiceUsageBtn">Reset Monthly Usage</button>
+          </div>
+
           <div class="field">
             <label for="clientSystemPrompt">Custom AI Prompt <span style="font-weight:400;color:var(--text-muted);">(optional)</span></label>
             <textarea class="textarea" id="clientSystemPrompt" maxlength="8000" placeholder="Leave blank to use default niche prompt, or paste clinic timings/pricing/rules"></textarea>
@@ -2942,7 +3142,19 @@
 
           <div class="field">
             <label for="clientWebhookUrl">Webhook URL <span style="font-weight:400;color:var(--text-muted);">(optional)</span></label>
-            <input type="url" class="input" id="clientWebhookUrl" maxlength="2048" placeholder="https://your-crm.com/api/voice-leads" />
+            <div class="input-with-action">
+              <input type="url" class="input" id="clientWebhookUrl" maxlength="2048" placeholder="https://your-crm.com/api/voice-leads" />
+              <button type="button" class="btn btn-secondary btn-test-webhook hidden" id="testClientWebhookBtn" title="Send a sample lead.test webhook to the saved URL">
+                <svg id="testWebhookIconIdle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                </svg>
+                <svg id="testWebhookIconSpin" class="spin hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
+                </svg>
+                <span id="testClientWebhookLabel">Test Webhook</span>
+              </button>
+            </div>
+            <div class="webhook-test-status hidden" id="clientWebhookTestStatus" role="status" aria-live="polite"></div>
             <span class="field-hint">Overrides the global CRM webhook only for leads captured by this client.</span>
           </div>
         </div>
@@ -3153,6 +3365,46 @@
         return `https://wa.me/91${tenDigits}?text=${encodeURIComponent(msgParts.join(' '))}`;
       }
 
+      function formatLeadSourceLabel(source) {
+        const s = String(source || 'voice').trim().toLowerCase();
+        if (s === 'website_widget_chat') return 'Website Chat';
+        if (s === 'website_widget') return 'Website Voice';
+        if (s === 'voice') return 'Voice Call';
+        if (s === 'text') return 'Text Chat';
+        return s.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) || 'AI Receptionist';
+      }
+
+      function buildLeadForwardWhatsAppUrl(lead, clientNotifyPhone) {
+        const biz = String((lead && lead.business_name) || (lead && lead.client_id) || 'VoiceDesk AI').trim();
+        const displayName = String((lead && lead.name) || '').trim() || 'Not shared';
+        const displayPhone = String((lead && lead.phone) || '').trim() || 'Not shared';
+        const req = String((lead && lead.requirement) || '').trim();
+        const slot = String((lead && lead.preferred_slot) || '').trim();
+        const inquiry = (req && slot)
+          ? `${req} (${slot})`
+          : (req || slot || 'General inquiry');
+        const sourceLabel = formatLeadSourceLabel(lead && lead.source);
+        const summary = [
+          `New Lead — ${biz}`,
+          `Name: ${displayName} | Phone: ${displayPhone}`,
+          `Inquiry: ${inquiry}`,
+          `Source: ${sourceLabel}`,
+        ].join('\n');
+        const digits = String(clientNotifyPhone || '').replace(/\D/g, '');
+        const encoded = encodeURIComponent(summary);
+        return digits
+          ? `https://wa.me/${digits}?text=${encoded}`
+          : `https://wa.me/?text=${encoded}`;
+      }
+
+      function formatVoiceMins(seconds) {
+        const sec = Math.max(0, Number(seconds) || 0);
+        if (sec === 0) return '0';
+        if (sec % 60 === 0) return String(sec / 60);
+        const mins = sec / 60;
+        return mins < 0.1 ? '0.1' : mins.toFixed(1);
+      }
+
       async function copyText(text) {
         try {
           if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -3260,9 +3512,16 @@
         nichesById: {},
         clients: [],
         editingClientSlug: null,
+        editingClientSavedWebhook: '',
         deletingClient: null,
         readyClient: null,
         savingClient: false,
+        autofillSeq: 0,
+        autofilling: false,
+        testingClientWebhook: false,
+        resettingVoiceUsage: false,
+        leadsLoaded: false,
+        leadsHasFilters: false,
         health: null,
         settings: null,
         sampleRate: 16000,
@@ -3627,12 +3886,23 @@
         }
       }
 
+      function getClientNotifyPhone(clientId) {
+        const slug = String(clientId || '').trim().toLowerCase();
+        if (!slug) return '';
+        const client = state.clients.find(c => String(c.slug || '').toLowerCase() === slug);
+        if (!client || !client.notify_phone) return '';
+        return String(client.notify_phone).replace(/\D/g, '');
+      }
+
       async function loadClients({ silent = false } = {}) {
         try {
           const rows = await apiJson('/api/clients');
           state.clients = Array.isArray(rows) ? rows : [];
           populateClientFilterSelect();
           renderClientsGrid();
+          if (state.activeView === 'leads' && state.leadsLoaded) {
+            renderLeadsTable(lastLeads, state.leadsHasFilters);
+          }
         } catch (err) {
           if (!silent) showToast('error', 'Failed to load clients', err.message);
         }
@@ -3698,6 +3968,27 @@
           const leadCount = Number(c.lead_count || 0);
           const maxSeconds = Number(c.max_seconds || 60);
           const demoUrl = getClientDemoUrl(c);
+          const limitMins = c.monthly_voice_limit_mins === null || c.monthly_voice_limit_mins === undefined
+            ? 150
+            : Math.max(0, Number(c.monthly_voice_limit_mins));
+          const usedSec = Math.max(0, Number(c.voice_seconds_used || 0));
+          const usedMinsLabel = formatVoiceMins(usedSec);
+          const isUnlimited = limitMins === 0;
+          const limitSec = limitMins * 60;
+          const usageRatio = isUnlimited ? 0 : (usedSec / limitSec);
+          const usagePct = isUnlimited ? 0 : Math.min(100, Math.max(0, usageRatio * 100));
+          const isQuotaFull = !isUnlimited && (Boolean(c.quota_exceeded) || usedSec >= limitSec);
+          const isQuotaWarn = !isUnlimited && !isQuotaFull && usageRatio >= 0.8;
+          const usageStateCls = isQuotaFull ? 'is-full' : (isQuotaWarn ? 'is-warn' : '');
+          const usageText = isUnlimited
+            ? `${usedMinsLabel} mins used · Unlimited`
+            : `${usedMinsLabel} / ${limitMins} mins used`;
+          const usageRightHtml = isQuotaFull
+            ? `<span class="pill pill-danger pill-quota-full">Chat-Only (Quota Full)</span>`
+            : isUnlimited
+              ? `<span class="client-usage-pct">Unlimited</span>`
+              : `<span class="client-usage-pct ${usageStateCls}">${Math.round(usagePct)}%</span>`;
+          const usageBarWidth = isUnlimited ? (usedSec > 0 ? 100 : 12) : (usedSec > 0 ? Math.max(2, usagePct) : 0);
           const origins = String(c.allowed_origins || '')
             .split(',')
             .map(s => s.trim())
@@ -3739,6 +4030,16 @@
                   <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
                 </svg>
                 <div class="client-origins-list">${originHtml}</div>
+              </div>
+
+              <div class="client-usage" aria-label="Monthly voice usage for ${escapeHtml(c.business_name)}: ${escapeHtml(usageText)}">
+                <div class="client-usage-head">
+                  <span class="client-usage-label ${usageStateCls}">${escapeHtml(usageText)}</span>
+                  ${usageRightHtml}
+                </div>
+                <div class="usage-track" role="progressbar" aria-valuemin="0" aria-valuemax="${isUnlimited ? 100 : limitMins}" aria-valuenow="${isUnlimited ? 0 : Math.min(limitMins, Math.round(usedSec / 60))}">
+                  <div class="usage-fill ${isUnlimited ? 'is-unlimited' : usageStateCls}" style="width:${usageBarWidth}%;"></div>
+                </div>
               </div>
 
               <div class="client-meta-row">
@@ -3815,14 +4116,69 @@
         sel.value = target;
       }
 
+      function setAutofillLoading(loading) {
+        state.autofilling = Boolean(loading);
+        const btn = $('autofillClientBtn');
+        if (!btn) return;
+        btn.disabled = state.autofilling;
+        $('autofillIconIdle').classList.toggle('hidden', state.autofilling);
+        $('autofillIconSpin').classList.toggle('hidden', !state.autofilling);
+        $('autofillBtnLabel').textContent = state.autofilling ? 'Scanning website...' : 'Auto-Fill with AI';
+      }
+
+      function setClientWebhookTestStatus(kind, message) {
+        const el = $('clientWebhookTestStatus');
+        if (!el) return;
+        if (!message) {
+          el.textContent = '';
+          el.className = 'webhook-test-status hidden';
+          return;
+        }
+        el.textContent = message;
+        const cls = kind === 'ok' ? 'is-ok' : (kind === 'warn' ? 'is-warn' : 'is-err');
+        el.className = `webhook-test-status ${cls}`;
+      }
+
+      function setTestWebhookLoading(loading) {
+        state.testingClientWebhook = Boolean(loading);
+        const btn = $('testClientWebhookBtn');
+        if (!btn) return;
+        btn.disabled = state.testingClientWebhook;
+        $('testWebhookIconIdle').classList.toggle('hidden', state.testingClientWebhook);
+        $('testWebhookIconSpin').classList.toggle('hidden', !state.testingClientWebhook);
+        $('testClientWebhookLabel').textContent = state.testingClientWebhook ? 'Testing…' : 'Test Webhook';
+      }
+
+      function updateModalUsageResetSummary(client) {
+        if (!client) return;
+        const limitMins = client.monthly_voice_limit_mins === null || client.monthly_voice_limit_mins === undefined
+          ? 150
+          : Math.max(0, Number(client.monthly_voice_limit_mins));
+        const usedSec = Math.max(0, Number(client.voice_seconds_used || 0));
+        const usedLabel = formatVoiceMins(usedSec);
+        $('clientUsageResetSummary').textContent = limitMins === 0
+          ? `${usedLabel} mins used this month (Unlimited)`
+          : `${usedLabel} / ${limitMins} mins used this month`;
+        $('clientUsageResetMonth').textContent = client.usage_month
+          ? `Current cycle: ${client.usage_month} (auto-resets monthly in UTC).`
+          : 'Resets automatically each calendar month (UTC).';
+      }
+
       function openAddClientModal() {
+        state.autofillSeq += 1;
         state.editingClientSlug = null;
+        state.editingClientSavedWebhook = '';
         state.readyClient = null;
         setClientFormError('');
+        setAutofillLoading(false);
+        setTestWebhookLoading(false);
+        setClientWebhookTestStatus('', '');
         $('clientModalTitle').textContent = 'Add Client (1-Click Onboarding)';
         $('clientModalSubtitle').textContent = 'Auto-generates an isolated embed script, CSP origin entry, and live demo URL.';
         $('saveClientBtn').textContent = 'Create Client';
         $('clientSlugReadonlyWrap').classList.add('hidden');
+        $('clientUsageResetRow').classList.add('hidden');
+        $('testClientWebhookBtn').classList.add('hidden');
         $('clientBusinessName').value = '';
         $('clientAllowedOrigins').value = '';
         $('clientNiche').value = 'dental';
@@ -3831,6 +4187,8 @@
         syncBrandColorUI('#6366f1');
         $('clientMaxSeconds').value = '60';
         $('clientMode').value = 'both';
+        $('clientMonthlyVoiceLimit').value = '150';
+        $('clientNotifyPhone').value = '';
         $('clientSystemPrompt').value = '';
         $('clientWebhookUrl').value = '';
         showClientModalPanel('form');
@@ -3841,14 +4199,24 @@
 
       function openEditClientModal(client) {
         if (!client) return;
+        state.autofillSeq += 1;
         state.editingClientSlug = client.slug;
+        state.editingClientSavedWebhook = String(client.webhook_url || '').trim();
         state.readyClient = null;
         setClientFormError('');
+        setAutofillLoading(false);
+        setTestWebhookLoading(false);
+        setClientWebhookTestStatus('', '');
         $('clientModalTitle').textContent = 'Edit Client';
         $('clientModalSubtitle').textContent = 'Changes apply immediately to the live widget and demo link.';
         $('saveClientBtn').textContent = 'Save Changes';
         $('clientSlugReadonly').textContent = client.slug;
         $('clientSlugReadonlyWrap').classList.remove('hidden');
+        $('clientUsageResetRow').classList.remove('hidden');
+        $('resetVoiceUsageBtn').disabled = false;
+        $('resetVoiceUsageBtn').textContent = 'Reset Monthly Usage';
+        updateModalUsageResetSummary(client);
+        $('testClientWebhookBtn').classList.remove('hidden');
         $('clientBusinessName').value = client.business_name || '';
         $('clientAllowedOrigins').value = client.allowed_origins || '';
         ensureClientNicheOption(client.niche || 'dental');
@@ -3858,6 +4226,11 @@
         syncBrandColorUI(color);
         $('clientMaxSeconds').value = String(client.max_seconds || 60);
         $('clientMode').value = client.mode || 'both';
+        const limitVal = client.monthly_voice_limit_mins === null || client.monthly_voice_limit_mins === undefined
+          ? 150
+          : Math.max(0, Number(client.monthly_voice_limit_mins));
+        $('clientMonthlyVoiceLimit').value = String(limitVal);
+        $('clientNotifyPhone').value = client.notify_phone || '';
         $('clientSystemPrompt').value = client.system_prompt || '';
         $('clientWebhookUrl').value = client.webhook_url || '';
         showClientModalPanel('form');
@@ -3868,9 +4241,14 @@
 
       function closeClientModal() {
         if (state.savingClient) return;
+        state.autofillSeq += 1;
+        setAutofillLoading(false);
+        setTestWebhookLoading(false);
+        setClientWebhookTestStatus('', '');
         $('clientModalBackdrop').classList.remove('open');
         $('clientModalBackdrop').setAttribute('aria-hidden', 'true');
         state.editingClientSlug = null;
+        state.editingClientSavedWebhook = '';
         state.readyClient = null;
       }
 
@@ -3930,6 +4308,129 @@
       $('clientSearch').addEventListener('input', renderClientsGrid);
       $('clientStatusFilter').addEventListener('change', renderClientsGrid);
 
+      $('autofillClientBtn').addEventListener('click', async () => {
+        if (state.autofilling) return;
+        setClientFormError('');
+        const rawInput = $('clientAllowedOrigins').value.trim();
+        const entries = rawInput.split(',').map(s => s.trim()).filter(Boolean);
+        let targetUrl = entries[0] || '';
+        if (!targetUrl) {
+          showToast('warning', 'Enter a website URL', 'Paste a client website URL before scanning with AI.');
+          $('clientAllowedOrigins').focus();
+          return;
+        }
+        if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(targetUrl)) {
+          targetUrl = `https://${targetUrl}`;
+        }
+
+        const seq = ++state.autofillSeq;
+        setAutofillLoading(true);
+        try {
+          const data = await apiJson('/api/clients/autofill', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: targetUrl }),
+          });
+          if (seq !== state.autofillSeq) return;
+          if (data.business_name) {
+            $('clientBusinessName').value = String(data.business_name);
+          }
+          if (data.niche) {
+            ensureClientNicheOption(data.niche);
+          }
+          if (data.brand_color) {
+            const hex = safeHexColor(data.brand_color);
+            $('clientBrandColor').value = hex;
+            syncBrandColorUI(hex);
+          }
+          if (typeof data.system_prompt === 'string') {
+            $('clientSystemPrompt').value = data.system_prompt;
+          }
+          if (entries.length === 1 && data.normalized_origin && safeHttpOrRelativeUrl(data.normalized_origin)) {
+            $('clientAllowedOrigins').value = data.normalized_origin;
+          }
+          showToast('success', 'Auto-filled with AI', 'Review and edit the fields below before saving.');
+        } catch (err) {
+          if (seq !== state.autofillSeq) return;
+          showToast('error', 'Auto-fill failed', err.message || 'Could not scan that website.');
+        } finally {
+          if (seq === state.autofillSeq) setAutofillLoading(false);
+        }
+      });
+
+      $('resetVoiceUsageBtn').addEventListener('click', async () => {
+        const slug = state.editingClientSlug;
+        if (!slug || state.resettingVoiceUsage) return;
+        const btn = $('resetVoiceUsageBtn');
+        state.resettingVoiceUsage = true;
+        btn.disabled = true;
+        btn.textContent = 'Resetting…';
+        try {
+          const updated = await apiJson(`/api/clients/${encodeURIComponent(slug)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reset_voice_usage: true }),
+          });
+          const idx = state.clients.findIndex(c => c.slug === slug);
+          if (idx >= 0) state.clients[idx] = updated;
+          updateModalUsageResetSummary(updated);
+          renderClientsGrid();
+          showToast('success', 'Usage reset', `Monthly voice usage reset to 0 mins for ${updated.business_name}.`);
+        } catch (err) {
+          showToast('error', 'Could not reset usage', err.message || 'Please try again.');
+        } finally {
+          state.resettingVoiceUsage = false;
+          btn.disabled = false;
+          btn.textContent = 'Reset Monthly Usage';
+        }
+      });
+
+      $('clientWebhookUrl').addEventListener('input', () => {
+        setClientWebhookTestStatus('', '');
+      });
+
+      $('testClientWebhookBtn').addEventListener('click', async () => {
+        const slug = state.editingClientSlug;
+        if (!slug || state.testingClientWebhook) return;
+        const typedUrl = $('clientWebhookUrl').value.trim();
+        const savedUrl = state.editingClientSavedWebhook;
+        if (!typedUrl && !savedUrl) {
+          setClientWebhookTestStatus('warn', 'Enter and save a Webhook URL first.');
+          showToast('warning', 'Webhook URL missing', 'Enter and save a Webhook URL before testing.');
+          return;
+        }
+        if (typedUrl !== savedUrl) {
+          setClientWebhookTestStatus('warn', 'Save changes first to test the updated webhook URL.');
+          showToast('warning', 'Save changes first', 'Click Save Changes before testing the updated Webhook URL.');
+          return;
+        }
+
+        setTestWebhookLoading(true);
+        setClientWebhookTestStatus('', '');
+        try {
+          const res = await apiJson(`/api/clients/${encodeURIComponent(slug)}/test-webhook`, {
+            method: 'POST',
+          });
+          if (res && res.ok) {
+            const code = res.status_code || 200;
+            setClientWebhookTestStatus('ok', `Delivered (${code})`);
+            showToast('success', 'Webhook delivered', `Test payload delivered (HTTP ${code}).`);
+          } else {
+            const code = res && res.status_code;
+            const detail = (res && res.detail) || 'Webhook delivery failed.';
+            const msg = code ? `Failed (${code}) — ${detail}` : detail;
+            setClientWebhookTestStatus('err', msg);
+            showToast('error', 'Test webhook failed', msg);
+          }
+        } catch (err) {
+          const msg = err.message || 'Could not test webhook.';
+          setClientWebhookTestStatus('err', msg);
+          showToast('error', 'Test webhook failed', msg);
+        } finally {
+          setTestWebhookLoading(false);
+        }
+      });
+
       $('clientForm').addEventListener('submit', async e => {
         e.preventDefault();
         setClientFormError('');
@@ -3951,6 +4452,22 @@
           $('clientMaxSeconds').focus();
           return;
         }
+        const rawVoiceLimit = $('clientMonthlyVoiceLimit').value.trim();
+        const voiceLimitMins = rawVoiceLimit === '' ? NaN : Number(rawVoiceLimit);
+        if (!/^\d+$/.test(rawVoiceLimit) || !Number.isFinite(voiceLimitMins) || voiceLimitMins < 0 || voiceLimitMins > 1000000) {
+          setClientFormError('Monthly Voice Limit must be a whole number between 0 and 1,000,000 (0 for unlimited).');
+          $('clientMonthlyVoiceLimit').focus();
+          return;
+        }
+        const notifyPhoneRaw = $('clientNotifyPhone').value.trim();
+        if (notifyPhoneRaw) {
+          const phoneDigits = notifyPhoneRaw.replace(/\D/g, '');
+          if (!/^[0-9+\-\s()]+$/.test(notifyPhoneRaw) || phoneDigits.length < 7 || phoneDigits.length > 15) {
+            setClientFormError('Owner WhatsApp Number must contain 7 to 15 digits (e.g. 919876543210).');
+            $('clientNotifyPhone').focus();
+            return;
+          }
+        }
 
         const payload = {
           business_name: businessName,
@@ -3960,6 +4477,8 @@
           brand_color: safeHexColor(rawColor),
           max_seconds: maxSec,
           mode: $('clientMode').value,
+          monthly_voice_limit_mins: voiceLimitMins,
+          notify_phone: notifyPhoneRaw,
           system_prompt: $('clientSystemPrompt').value,
           webhook_url: $('clientWebhookUrl').value.trim(),
         };
@@ -4147,7 +4666,9 @@
         try {
           const leads = await apiJson(`/api/leads?${qs.toString()}`);
           lastLeads = Array.isArray(leads) ? leads : [];
-          renderLeadsTable(lastLeads, Boolean(search || clientId || niche || webhookStatus));
+          state.leadsLoaded = true;
+          state.leadsHasFilters = Boolean(search || clientId || niche || webhookStatus);
+          renderLeadsTable(lastLeads, state.leadsHasFilters);
         } catch (err) {
           showToast('error', 'Failed to load leads', err.message);
         }
@@ -4195,7 +4716,11 @@
           const slot = (l.preferred_slot || '').trim() || '—';
           const status = String(l.lead_status || 'new').toLowerCase();
           const hookStatus = String(l.webhook_status || 'not_configured').toLowerCase();
-          const waUrl = buildWhatsAppUrl(phone, l.name, l.business_name, l.requirement, l.preferred_slot);
+          const notifyPhone = getClientNotifyPhone(l.client_id);
+          const waForwardUrl = buildLeadForwardWhatsAppUrl(l, notifyPhone);
+          const waTitle = notifyPhone
+            ? `Forward lead summary to owner (${notifyPhone}) on WhatsApp`
+            : 'Forward lead summary on WhatsApp (pick any contact)';
 
           return `
             <tr data-lead-id="${escapeHtml(l.id)}">
@@ -4240,12 +4765,10 @@
               </td>
               <td>
                 <div class="actions-cell">
-                  ${waUrl
-                    ? `<a href="${escapeHtml(waUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-whatsapp btn-sm" title="Send WhatsApp confirmation">
-                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
-                         WhatsApp
-                       </a>`
-                    : `<span class="cell-secondary" style="font-size:11.5px;">No phone</span>`}
+                  <a href="${escapeHtml(waForwardUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-whatsapp btn-sm" title="${escapeHtml(waTitle)}">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                    WhatsApp
+                  </a>
                   ${l.call_id
                     ? `<button type="button" class="btn btn-ghost btn-sm view-call-btn" data-open-call="${escapeHtml(l.call_id)}" title="Open call transcript">Call</button>`
                     : ''}
