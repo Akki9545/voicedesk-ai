@@ -554,6 +554,26 @@
       padding: 18px 16px 40px;
     }
 
+    /* Phase 3C: SSO embed mode (?embed=1) — blend cleanly inside the client's /admin tab */
+    .embed-expired-banner {
+      display: none;
+      margin: 0 16px 10px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #991b1b;
+      font-size: 13px;
+      line-height: 1.4;
+    }
+    .embed-expired-banner.show { display: block; }
+
+    /* In embed mode: drop outer page chrome so it sits flush in an iframe. */
+    body.embed-mode .main-wrap { max-width: none; padding: 10px 12px 24px; }
+    body.embed-mode .topbar { padding: 8px 12px; }
+    body.embed-mode .portal-footer { display: none; }
+    body.embed-mode #appView { min-height: 0; }
+
     /* KPI Grid */
     .kpi-grid {
       display: grid;
@@ -1269,6 +1289,9 @@
 
   <!-- Authenticated Workspace -->
   <div id="appView" class="hidden">
+    <div class="embed-expired-banner" id="embedExpiredBanner" role="alert">
+      Session expired — please reload this tab.
+    </div>
     <header class="topbar">
       <div class="topbar-inner">
         <div class="topbar-brand">
@@ -1421,6 +1444,37 @@
     const VALID_STATUSES = ['new', 'contacted', 'booked', 'closed'];
     const VALID_SCORES = ['hot', 'warm', 'cold', 'spam'];
     const $ = (id) => document.getElementById(id);
+
+    // ---------- Phase 3C: SSO embed mode (?embed=1#token=...) ----------
+    const EMBED_MODE = new URLSearchParams(location.search).get('embed') === '1';
+    let EMBED_TOKEN = '';
+    if (EMBED_MODE) {
+      // Pull the token out of the URL hash immediately, then scrub it so it
+      // never lingers in the address bar.
+      const m = (location.hash || '').match(/[#&]token=([^&]+)/i);
+      if (m && m[1]) EMBED_TOKEN = decodeURIComponent(m[1]);
+      history.replaceState(null, '', location.pathname + location.search);
+      try { sessionStorage.setItem('vd_portal_embed_token', EMBED_TOKEN); } catch (_) {}
+      document.body.classList.add('embed-mode');
+    }
+    if (!EMBED_TOKEN) {
+      try { EMBED_TOKEN = sessionStorage.getItem('vd_portal_embed_token') || ''; } catch (_) {}
+    }
+
+    // Bearer auth header for all portal API calls (only when an SSO token is present).
+    function portalAuthHeaders(extra) {
+      const h = Object.assign({}, extra);
+      if (EMBED_MODE && EMBED_TOKEN) h.Authorization = 'Bearer ' + EMBED_TOKEN;
+      return h;
+    }
+
+    function showEmbedExpired() {
+      if (!EMBED_MODE) return;
+      const banner = $('embedExpiredBanner');
+      if (banner) banner.classList.add('show');
+      appView.classList.remove('hidden');
+      loginView.classList.add('hidden');
+    }
 
     const state = {
       client: {},
@@ -2034,10 +2088,11 @@
           try {
             const resp = await fetch(`/api/portal/${encodeURIComponent(SLUG)}/leads/${encodeURIComponent(lead.id)}`, {
               method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
+              headers: portalAuthHeaders({ 'Content-Type': 'application/json' }),
               body: JSON.stringify({ status: nextStatus, notes: nextNotes }),
             });
             if (resp.status === 401 || resp.status === 403) {
+              if (EMBED_MODE) { showEmbedExpired(); return; }
               showLogin('Session expired. Please sign in again.', true);
               return;
             }
@@ -2109,8 +2164,12 @@
       refreshBtn.disabled = true;
       refreshIcon.classList.add('spin');
       try {
-        const resp = await fetch(`/api/portal/${encodeURIComponent(SLUG)}/overview`, { cache: 'no-store' });
+        const resp = await fetch(`/api/portal/${encodeURIComponent(SLUG)}/overview`, {
+          cache: 'no-store',
+          headers: portalAuthHeaders({}),
+        });
         if (resp.status === 401 || resp.status === 403) {
+          if (EMBED_MODE) { showEmbedExpired(); return; }
           showLogin('');
           return;
         }
@@ -2261,6 +2320,10 @@
       renderLeads();
     });
 
+    // In embed mode, hide outer chrome (logout) that doesn't fit an iframe tab.
+    if (EMBED_MODE) {
+      if (logoutBtn) logoutBtn.style.display = 'none';
+    }
     loadOverview();
   })();
   </script>

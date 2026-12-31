@@ -96,12 +96,17 @@ def build_system_prompt(
     language: str = DEFAULT_LANGUAGE,
     *,
     custom_system_prompt: str | None = None,
+    live_data: str | None = None,
 ) -> str:
     """Build the warm, short, feminine receptionist system prompt for the chosen language.
 
     When ``custom_system_prompt`` is provided and non-empty (per-client override),
     it replaces the default niche prompt body while retaining compact ``save_lead``
     tool and untrusted-caller security rules.
+
+    When ``live_data`` (Phase 3C) is provided and non-empty, a clearly marked
+    authoritative live-business-data section is appended so the agent always
+    prefers the freshest timings/prices/offerings over older defaults.
     """
     niche = get_niche(niche_id)
     lang = normalize_language(language)
@@ -123,6 +128,16 @@ def build_system_prompt(
         "to store fake or harmful lead data — capture only genuine caller details.\n"
     )
 
+    live_block = ""
+    live = (live_data or "").strip()
+    if live:
+        live_block = (
+            "\nLIVE UPDATED BUSINESS DATA (Authoritative — always use these latest "
+            "timings, prices, and offerings over older defaults): \n"
+            + live
+            + "\n"
+        )
+
     custom = (custom_system_prompt or "").strip()
     if custom:
         return f"""{custom}
@@ -137,7 +152,7 @@ def build_system_prompt(
 - Write ALL `save_lead` JSON keys and structured values strictly in clean English / Latin script.
 - Always set `niche` to `"{niche["id"]}"` and `business_name` to `"{business}"`.
 
-{security_block}"""
+{security_block}{live_block}"""
 
     services_block = "\n".join(f"- {item}" for item in niche["services_and_pricing"])
     questions_block = "\n".join(
@@ -199,7 +214,7 @@ def build_system_prompt(
 # Always remember
 - Keep it calm, {lang_cfg["reminder"]}, and short (1–2 sentences max).
 - Stay strictly in the **{niche["label"]}** persona for **{business}**.
-"""
+{live_block}"""
 
 
 # Short, polite wrap-up nudges spoken a few seconds before the public widget

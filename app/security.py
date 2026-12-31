@@ -353,6 +353,121 @@ def verify_portal_session_cookie(cookie_value: str | None) -> dict[str, Any] | N
     return {"slug": slug.strip().lower(), "exp": int(exp)}
 
 
+# ---------------------------------------------------------------------------
+# Phase 3C: per-client SSO integration keys + signed portal-sso tokens
+# ---------------------------------------------------------------------------
+INTEGRATION_KEY_PREFIX = "vd_live_"
+_INTEGRATION_KEY_SALT = b"voicedesk:integration_key:v1"
+_INTEGRATION_KEY_ITERATIONS = 100_000
+_PORTAL_SSO_TTL_SEC = 3600  # 60 minutes
+
+
+def generate_integration_key() -> str:
+    """Mint a cryptographically strong per-client SSO key: ``vd_live_`` + 32 hex chars."""
+    return f"{INTEGRATION_KEY_PREFIX}{secrets.token_hex(16)}"
+
+
+def hash_integration_key(key: str) -> str:
+    """Return a deterministic salted PBKDF2-SHA256 digest of an integration key.
+
+    Uses a fixed application-level salt so the same key always hashes to the
+    same value (enabling verification without a per-row salt). The plaintext
+    key is never stored.
+    """
+    raw = (key or "").strip()
+    derived = hashlib.pbkdf2_hmac(
+        "sha256", raw.encode("utf-8"), _INTEGRATION_KEY_SALT, _INTEGRATION_KEY_ITERATIONS
+    )
+    return (
+        f"pbkdf2_sha256${_INTEGRATION_KEY_ITERATIONS}$"
+        f"{base64.b64encode(_INTEGRATION_KEY_SALT).decode('ascii')}$"
+        f"{base64.b64encode(derived).decode('ascii')}"
+    )
+
+
+def verify_integration_key_hash(candidate_key: str, stored_hash: str) -> bool:
+    """Constant-time verification of an integration key against its stored salted hash."""
+    expected = (stored_hash or "").strip()
+    if not expected or not expected.startswith("pbkdf2_sha256$"):
+        return False
+    parts = expected.split("$")
+    if len(parts) != 4:
+        return False
+    try:
+        iterations = int(parts[1])
+        salt = base64.b64decode(parts[2])
+        stored = base64.b64decode(parts[3])
+    except (ValueError, base64.binascii.Error):
+        return False
+    if iterations <= 0 or not salt or not stored:
+        return False
+    derived = hashlib.pbkdf2_hmac(
+        "sha256", (candidate_key or "").strip().encode("utf-8"), salt, iterations
+    )
+    return hmac.compare_digest(derived, stored)
+
+
+def create_portal_sso_token(slug: str, *, ttl_sec: int = _PORTAL_SSO_TTL_SEC) -> str:
+    """Mint an HMAC-SHA256 signed portal-sso token scoped strictly to ``slug``.
+
+    Token format ``payload_b64.signature`` where payload is JSON
+    ``{"slug", "type": "portal_sso", "exp"}``. Valid for ``ttl_sec`` seconds.
+    """
+    norm_slug = (slug or "").strip().lower()
+    if not norm_slug:
+        raise ValueError("Portal SSO slug cannot be empty.")
+    exp = int(time.time()) + max(60, int(ttl_sec))
+    raw_json = json.dumps(
+        {"slug": norm_slug, "type": "portal_sso", "exp": exp},
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    payload_b64 = base64.urlsafe_b64encode(raw_json.encode("utf-8")).decode("ascii").rstrip("=")
+    msg = b"vd_portal_sso:v1:" + payload_b64.encode("ascii")
+    sig = hmac.new(_portal_signing_key(), msg, hashlib.sha256).hexdigest()
+    return f"{payload_b64}.{sig}"
+
+
+def verify_portal_sso_token(token: str | None) -> dict[str, Any] | None:
+    """Verify + decode a portal-sso token; returns ``{slug, exp}`` or None.
+
+    Constant-time signature check, type + expiry enforcement, slug scope.
+    """
+    if not token or "." not in token:
+        return None
+    parts = token.split(".")
+    if len(parts) != 2:
+        return None
+    payload_b64, sig = parts
+    if not payload_b64 or not sig:
+        return None
+    try:
+        msg = b"vd_portal_sso:v1:" + payload_b64.encode("ascii")
+        expected_sig = hmac.new(_portal_signing_key(), msg, hashlib.sha256).hexdigest()
+    except UnicodeEncodeError:
+        return None
+    if not hmac.compare_digest(expected_sig, sig):
+        return None
+    padded = payload_b64 + ("=" * ((4 - len(payload_b64) % 4) % 4))
+    try:
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("type") != "portal_sso":
+        return None
+    slug = data.get("slug")
+    exp = data.get("exp")
+    if not isinstance(slug, str) or not slug.strip():
+        return None
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+        return None
+    if float(exp) <= time.time():
+        return None
+    return {"slug": slug.strip().lower(), "exp": int(exp)}
+
+
 def portal_login_rate_limited(client_ip: str) -> bool:
     """True when ``client_ip`` hit >= PORTAL_LOGIN_RATE_MAX_ATTEMPTS failures in window."""
     with _lock:

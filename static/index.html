@@ -2431,6 +2431,31 @@
       opacity: 0.5;
       pointer-events: none;
     }
+    /* Phase 3C: Live Data Sync status line inside the integration box */
+    .live-sync-status {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 10px;
+      padding: 8px 12px;
+      background: var(--bg-soft, #f1f5f9);
+      border: 1px solid var(--border, #e2e8f0);
+      border-radius: 10px;
+    }
+    .live-sync-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted, #64748b);
+      letter-spacing: .02em;
+    }
+    .live-sync-value {
+      font-size: 12.5px;
+      color: var(--text-secondary, #475569);
+      font-variant-numeric: tabular-nums;
+      word-break: break-word;
+      text-align: right;
+    }
 
     /* Spinner */
     .spin {
@@ -3386,6 +3411,38 @@
             </div>
           </div>
 
+          <div class="portal-access-box hidden" id="clientIntegrationBox">
+            <div class="portal-access-head">
+              <div class="portal-access-title-wrap">
+                <span class="portal-access-title">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+                  </svg>
+                  Website Admin Integration
+                </span>
+                <span class="portal-access-sub" id="editIntegrationState">No integration key generated yet</span>
+              </div>
+            </div>
+
+            <div class="portal-pin-display hidden" id="integrationKeyRevealBox" role="status" aria-live="polite">
+              <div class="portal-pin-meta">
+                <span class="portal-pin-caption">New SSO + sync key (shown once — copy now)</span>
+                <span class="portal-pin-value" id="integrationKeyValue">vd_live_…</span>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="copyIntegrationKeyBtn">Copy Key</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="copyIntegrationEnvBtn">Copy .env Snippet</button>
+            </div>
+
+            <div class="portal-access-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="generateIntegrationKeyBtn">Generate / Rotate Integration Key</button>
+            </div>
+
+            <div class="live-sync-status" id="liveSyncStatus">
+              <span class="live-sync-label">Live Data Sync</span>
+              <span class="live-sync-value" id="liveSyncValue">Not synced yet</span>
+            </div>
+          </div>
+
           <div class="field">
             <label for="clientWebhookUrl">Webhook URL <span style="font-weight:400;color:var(--text-muted);">(optional)</span></label>
             <div class="input-with-action">
@@ -3820,6 +3877,11 @@
         editingPortalHasPin: false,
         editingPortalUrl: '',
         editingPortalPinRevealed: '',
+        editingIntegrationHasKey: false,
+        editingIntegrationKey: '',
+        editingIntegrationEnv: '',
+        editingLiveSyncAt: '',
+        generatingIntegrationKey: false,
         readyPortalPinRevealed: '',
         generatingPortalPin: false,
         togglingReadyPortal: false,
@@ -4248,6 +4310,59 @@
         }
       }
 
+      function formatSyncTime(iso) {
+        if (!iso) return 'Not synced yet';
+        try {
+          const d = new Date(iso);
+          if (isNaN(d.getTime())) return 'Not synced yet';
+          return 'Last synced: ' + d.toLocaleString();
+        } catch (_) {
+          return 'Not synced yet';
+        }
+      }
+
+      function syncEditIntegrationUI() {
+        const statusEl = $('editIntegrationState');
+        if (statusEl) {
+          if (state.editingIntegrationKey) {
+            statusEl.textContent = 'New key ready to share';
+          } else if (state.editingIntegrationHasKey) {
+            statusEl.textContent = 'Integration key configured (rotate to view a new key)';
+          } else {
+            statusEl.textContent = 'No integration key generated yet';
+          }
+        }
+        const revealBox = $('integrationKeyRevealBox');
+        if (revealBox) {
+          const showKey = Boolean(state.editingIntegrationKey);
+          revealBox.classList.toggle('hidden', !showKey);
+          if (showKey) $('integrationKeyValue').textContent = state.editingIntegrationKey;
+        }
+        const syncVal = $('liveSyncValue');
+        if (syncVal) syncVal.textContent = formatSyncTime(state.editingLiveSyncAt);
+      }
+
+      async function generateIntegrationKeyForSlug({ slug, triggerBtn, onSuccess }) {
+        if (!slug || state.generatingIntegrationKey) return;
+        const prevText = triggerBtn.textContent;
+        state.generatingIntegrationKey = true;
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = 'Generating…';
+        try {
+          const data = await apiJson(`/api/clients/${encodeURIComponent(slug)}/integration-key`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+          });
+          onSuccess(data.integration_key, data.env_snippet || '');
+        } catch (err) {
+          showToast('error', 'Integration key failed', err.message || 'Please try again.');
+        } finally {
+          state.generatingIntegrationKey = false;
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = prevText;
+        }
+      }
+
       function syncReadyPortalUI() {
         const client = state.readyClient;
         if (!client) return;
@@ -4596,6 +4711,10 @@
         state.editingPortalHasPin = false;
         state.editingPortalUrl = '';
         state.editingPortalPinRevealed = '';
+        state.editingIntegrationHasKey = false;
+        state.editingIntegrationKey = '';
+        state.editingIntegrationEnv = '';
+        state.editingLiveSyncAt = '';
         state.readyPortalPinRevealed = '';
         state.readyClient = null;
         setClientFormError('');
@@ -4608,6 +4727,7 @@
         $('clientSlugReadonlyWrap').classList.add('hidden');
         $('clientUsageResetRow').classList.add('hidden');
         $('clientPortalBox').classList.add('hidden');
+        $('clientIntegrationBox').classList.add('hidden');
         $('testClientWebhookBtn').classList.add('hidden');
         $('clientBusinessName').value = '';
         $('clientAllowedOrigins').value = '';
@@ -4638,6 +4758,10 @@
         state.editingPortalHasPin = Boolean(client.has_portal_pin);
         state.editingPortalUrl = getClientPortalUrl(client);
         state.editingPortalPinRevealed = '';
+        state.editingIntegrationHasKey = Boolean(client.has_integration_key);
+        state.editingIntegrationKey = '';
+        state.editingIntegrationEnv = '';
+        state.editingLiveSyncAt = String(client.live_knowledge_updated_at || '');
         state.readyPortalPinRevealed = '';
         state.readyClient = null;
         setClientFormError('');
@@ -4651,6 +4775,8 @@
         $('clientSlugReadonlyWrap').classList.remove('hidden');
         $('clientUsageResetRow').classList.remove('hidden');
         $('clientPortalBox').classList.remove('hidden');
+        $('clientIntegrationBox').classList.remove('hidden');
+        syncEditIntegrationUI();
         $('resetVoiceUsageBtn').disabled = false;
         $('resetVoiceUsageBtn').textContent = 'Reset Monthly Usage';
         updateModalUsageResetSummary(client);
@@ -4822,6 +4948,33 @@
             ? (pin ? 'Ready to paste into WhatsApp with link & 6-digit PIN.' : 'Portal link copied. Generate a new PIN if the client needs a reset.')
             : 'Please copy manually.'
         );
+      });
+
+      $('generateIntegrationKeyBtn').addEventListener('click', () => {
+        const slug = state.editingClientSlug;
+        generateIntegrationKeyForSlug({
+          slug,
+          triggerBtn: $('generateIntegrationKeyBtn'),
+          onSuccess: (key, env) => {
+            state.editingIntegrationHasKey = true;
+            state.editingIntegrationKey = key;
+            state.editingIntegrationEnv = env;
+            syncEditIntegrationUI();
+          },
+        });
+      });
+
+      $('copyIntegrationKeyBtn').addEventListener('click', async () => {
+        if (!state.editingIntegrationKey) return;
+        const ok = await copyText(state.editingIntegrationKey);
+        showToast(ok ? 'success' : 'error', ok ? 'Key copied' : 'Copy failed', ok ? 'Integration key copied to clipboard.' : 'Please copy the key manually.');
+      });
+
+      $('copyIntegrationEnvBtn').addEventListener('click', async () => {
+        const text = state.editingIntegrationEnv || (state.editingIntegrationKey ? `VOICEDESK_LIVE_KEY=${state.editingIntegrationKey}` : '');
+        if (!text) return;
+        const ok = await copyText(text);
+        showToast(ok ? 'success' : 'error', ok ? '.env snippet copied' : 'Copy failed', ok ? 'Paste into the client website .env file.' : 'Please copy the snippet manually.');
       });
 
       $('readyPortalToggle').addEventListener('click', async () => {

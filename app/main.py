@@ -324,6 +324,36 @@ def _widget_frame_csp(allowed_origins: list[str] | set[str]) -> str:
     )
 
 
+def _portal_frame_csp(client_allowed_origins: list[str] | set[str]) -> str:
+    """CSP for the client portal page when embedded via SSO iframe.
+
+    ``frame-ancestors`` is built from ``'self'`` + the client's sanitized
+    allowed origins, so the portal can be framed by the client's own admin
+    panel while remaining unframeable by any other site. X-Frame-Options is
+    intentionally NOT set (the dynamic CSP governs framing).
+    """
+    ordered = (
+        client_allowed_origins if isinstance(client_allowed_origins, list) else sorted(client_allowed_origins)
+    )
+    cleaned = [
+        cleaned_o
+        for o in ordered
+        if (cleaned_o := o.strip().rstrip("/")) and cleaned_o != "*"
+    ]
+    ancestors = ["'self'"] + cleaned
+    return (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; "
+        "connect-src 'self' wss: https:; "
+        f"frame-ancestors {' '.join(ancestors)}; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    )
+
+
 _WIDGET_CORS_PATHS = {"/api/widget/token", "/api/widget/chat", "/api/widget/config"}
 _WIDGET_PUBLIC_PATHS = {"/widget.js", "/widget-frame"} | _WIDGET_CORS_PATHS
 
@@ -385,6 +415,16 @@ async def security_headers_middleware(request: Request, call_next):
     for header, value in _SECURITY_HEADERS.items():
         if header not in response.headers:
             response.headers[header] = value
+    # Phase 3C: the client portal page is the only other frame-capable document.
+    # It sets its own dynamic ``frame-ancestors`` CSP (self + the client's own
+    # allowed origins), so strip the static X-Frame-Options: DENY only for the
+    # 200 /portal/{slug} page (dynamic CSP carries ``frame-ancestors 'self'``).
+    # The 404 fallback keeps the global ``frame-ancestors 'none'`` + DENY.
+    if path.startswith("/portal/"):
+        csp = response.headers.get("content-security-policy") or ""
+        if "frame-ancestors 'self'" in csp:
+            if "x-frame-options" in response.headers:
+                del response.headers["x-frame-options"]
     return response
 
 
@@ -690,6 +730,7 @@ async def _test_chat_gemini(
     business_name: str | None = None,
     language: str = DEFAULT_LANGUAGE,
     custom_system_prompt: str | None = None,
+    live_data: str | None = None,
 ) -> dict[str, Any]:
     """Call Gemini (text-only) with the dynamic system prompt + save_lead tool."""
     from google import genai
@@ -714,6 +755,7 @@ async def _test_chat_gemini(
             business_name=resolved_business,
             language=resolved_language,
             custom_system_prompt=custom_system_prompt,
+            live_data=live_data,
         ),
         tools=[types.Tool(function_declarations=[decl])],
         temperature=0.6,
@@ -1614,6 +1656,7 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
             else (session["language"] if session else client_row["default_language"])
         )
         custom_prompt = (client_row.get("system_prompt") or "").strip() or None
+        live_data = (client_row.get("live_knowledge") or "").strip() or None
     else:
         raw_niche = (
             req.niche.strip()
@@ -1626,6 +1669,7 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
             else (session["language"] if session else DEFAULT_LANGUAGE)
         )
         custom_prompt = None
+        live_data = None
     try:
         niche = get_niche(raw_niche)
         resolved_language = normalize_language(raw_language)
@@ -1683,6 +1727,8 @@ async def api_widget_chat(req: WidgetChatRequest, request: Request) -> JSONRespo
         }
         if custom_prompt:
             gemini_kwargs["custom_system_prompt"] = custom_prompt
+        if live_data:
+            gemini_kwargs["live_data"] = live_data
         out = await _test_chat_gemini(s, user_message, history, **gemini_kwargs)
     except Exception as exc:
         logger.warning("widget-chat (gemini) failed: {}", exc)
@@ -1961,12 +2007,14 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
         raw_language = raw_language or client_row["default_language"]
         cap_sec = min(max(1, int(client_row.get("max_seconds") or 60)), 90)
         custom_prompt = (client_row.get("system_prompt") or "").strip() or None
+        live_data = (client_row.get("live_knowledge") or "").strip() or None
         client_id_val: str | None = client_row["slug"]
     else:
         raw_niche = (websocket.query_params.get("niche") or "").strip() or None
         raw_business = (websocket.query_params.get("business_name") or "").strip() or None
         cap_sec = min(int(s.widget_max_seconds or 90), 90)
         custom_prompt = None
+        live_data = None
         client_id_val = None
     try:
         niche = get_niche(raw_niche)
@@ -2010,6 +2058,7 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
             lead_source=widget.LEAD_SOURCE_WIDGET,
             client_id=client_id_val,
             custom_system_prompt=custom_prompt,
+            live_data=live_data,
             max_session_seconds=cap_sec,
         )
         connected_started_mono = time.monotonic()
@@ -2829,6 +2878,11 @@ def _client_api_payload(client: dict[str, Any], request: Request) -> dict[str, A
     effective_mode, quota_exceeded = widget.get_effective_client_mode(client)
     out = dict(client)
     out.pop("portal_pin_hash", None)
+    # Phase 3C: expose only the boolean + live-sync timestamp, never the salted hash.
+    out.pop("integration_key_hash", None)
+    out.pop("live_knowledge", None)  # raw sync payload is internal; only the timestamp is exposed
+    out["has_integration_key"] = bool(client.get("has_integration_key"))
+    out["live_knowledge_updated_at"] = str(client.get("live_knowledge_updated_at") or "")
     out["lead_count"] = int(out.get("lead_count") or 0)
     out["is_active"] = 1 if out.get("is_active") else 0
     raw_limit = out.get("monthly_voice_limit_mins")
@@ -3208,7 +3262,16 @@ async def client_portal_page(slug: str) -> HTMLResponse:
         .replace("__PORTAL_BRAND_DARK__", brand_dark)
         .replace('"__PORTAL_SLUG__"', slug_js_val, 1)
     )
-    return HTMLResponse(content=page, status_code=200, headers={"Cache-Control": "no-store"})
+    # Phase 3C: allow framing by 'self' + the client's own allowed origins only,
+    # so the portal can be embedded in the client's /admin panel via SSO iframe.
+    # X-Frame-Options is intentionally omitted (governed by the dynamic CSP).
+    client_origins = widget.safe_origin_list(client.get("allowed_origins"))
+    csp = _portal_frame_csp(client_origins)
+    return HTMLResponse(
+        content=page,
+        status_code=200,
+        headers={"Content-Security-Policy": csp, "Cache-Control": "no-store"},
+    )
 
 
 @app.post("/api/portal/{slug}/login")
@@ -3287,7 +3350,7 @@ async def api_portal_logout(slug: str, request: Request) -> JSONResponse:
 @app.get("/api/portal/{slug}/overview")
 async def api_portal_overview(slug: str, request: Request) -> JSONResponse:
     """Return strictly tenant-scoped safe client fields, KPI counts, and own leads."""
-    norm_slug = _require_portal_session(request, slug)
+    norm_slug = _require_portal_session_or_sso(request, slug)
     client = db.get_client(norm_slug)
     if client is None or not client.get("portal_enabled"):
         raise HTTPException(status_code=404, detail="Client portal not found or disabled")
@@ -3322,8 +3385,12 @@ async def api_portal_update_lead(
     request: Request,
 ) -> JSONResponse:
     """Update ONLY ``status`` and ``notes`` on a lead owned by ``slug``."""
-    norm_slug = _require_portal_session(request, slug)
-    _require_csrf_safe(request)
+    norm_slug = _require_portal_session_or_sso(request, slug)
+    # CSRF is cookie-based; a Bearer SSO token is explicit cross-origin auth and
+    # cannot be exfiltrated by a third-party form, so only enforce CSRF when the
+    # request did NOT authenticate via Bearer (i.e. the classic cookie login).
+    if not _request_uses_portal_sso_bearer(request):
+        _require_csrf_safe(request)
 
     lead = db.get_lead(lead_id)
     if lead is None or (lead.get("client_id") or "").strip().lower() != norm_slug:
@@ -3346,6 +3413,285 @@ async def api_portal_update_lead(
     return JSONResponse(
         status_code=200,
         content=_portal_safe_lead(updated),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 3C: Website Admin SSO Embed + Live Data Auto-Sync
+# ---------------------------------------------------------------------------
+INTEGRATION_KEY_HEADER = "x-voicedesk-key"
+LIVE_KNOWLEDGE_MAX_BYTES = 20 * 1024  # 20 KB strict payload cap
+
+
+def _request_uses_portal_sso_bearer(request: Request) -> bool:
+    """True when the request carries an ``Authorization: Bearer`` header."""
+    return bool(request.headers.get("authorization") or request.headers.get("Authorization"))
+
+
+def _integration_key_hash(slug: str) -> str:
+    return db.get_client_integration_key_hash(slug)
+
+
+def verify_client_integration_key(slug: str, header_key: str | None) -> bool:
+    """Strict constant-time check of ``X-VoiceDesk-Key`` against this client's hash.
+
+    Verifies ONLY against ``slug``'s ``integration_key_hash`` (never other
+    clients) so cross-client keys are rejected. Returns False (missing,
+    unknown, or cross-client) — the caller maps False to 401/403.
+    """
+    norm = (slug or "").strip().lower()
+    if not norm:
+        return False
+    expected = _integration_key_hash(norm)
+    if not expected:
+        return False
+    return security.verify_integration_key_hash((header_key or "").strip(), expected)
+
+
+def _resolve_client_by_integration_key(
+    slug: str, request: Request
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Authenticate a per-client SSO/endpoint call via ``X-VoiceDesk-Key``.
+
+    Returns ``(client, None)`` on success, or ``(None, HTTPException)`` when the
+    key is missing/wrong (401) or the client is inactive/unknown (403/404).
+    Strictly scoped to ``slug`` so Client A's key never opens Client B.
+    """
+    norm = (slug or "").strip().lower()
+    key = request.headers.get(INTEGRATION_KEY_HEADER)
+    client = db.get_client(norm)
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+    if not client.get("is_active"):
+        raise HTTPException(status_code=403, detail="Client integration is disabled")
+    if not verify_client_integration_key(norm, key):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing integration key",
+        )
+    return client, None
+
+
+@app.post("/api/clients/{slug}/integration-key")
+async def api_client_generate_integration_key(slug: str, request: Request) -> JSONResponse:
+    """Admin-only: generate/rotate a per-client SSO key; returns it ONCE.
+
+    Only the salted hash is persisted. The plaintext key + an env snippet are
+    returned exactly once.
+    """
+    _require_session(request)
+    _require_csrf_safe(request)
+    norm = (slug or "").strip().lower()
+    client = db.get_client(norm)
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+
+    key = security.generate_integration_key()
+    key_hash = security.hash_integration_key(key)
+    if not db.set_client_integration_key_hash(norm, key_hash):
+        raise HTTPException(status_code=404, detail="Client not found")
+
+    env_snippet = f"VOICEDESK_LIVE_KEY={key}\nVOICEDESK_INTEGRATION_ENDPOINT={_server_origin(request)}/api/clients/{norm}/sync-data"
+    return JSONResponse(
+        status_code=200,
+        content={
+            "slug": norm,
+            "integration_key": key,
+            "env_snippet": env_snippet,
+            "note": "Copy this key now — it is shown only once and never stored in plaintext.",
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+class PortalSSOTokenRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=200)
+
+
+@app.post("/api/clients/{slug}/portal-sso-token")
+async def api_client_portal_sso_token(slug: str, request: Request) -> JSONResponse:
+    """Mint a 60-minute portal-sso bearer token via ``X-VoiceDesk-Key``.
+
+    Strictly scoped to ``slug``; 403 when the client's portal is disabled or
+    the client is inactive.
+    """
+    norm = (slug or "").strip().lower()
+    client = db.get_client(norm)
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+    if not client.get("is_active"):
+        raise HTTPException(status_code=403, detail="Client is inactive")
+    if not client.get("portal_enabled"):
+        raise HTTPException(status_code=403, detail="Portal is disabled for this client")
+    if not verify_client_integration_key(norm, request.headers.get(INTEGRATION_KEY_HEADER)):
+        raise HTTPException(status_code=401, detail="Invalid or missing integration key")
+
+    token = security.create_portal_sso_token(norm, ttl_sec=security._PORTAL_SSO_TTL_SEC)
+    base_url = widget.widget_public_root(request.headers) or _server_origin(request)
+    embed_url = f"{base_url}/portal/{norm}?embed=1#token={token}"
+    return JSONResponse(
+        status_code=200,
+        content={
+            "token": token,
+            "expires_in": security._PORTAL_SSO_TTL_SEC,
+            "embed_url": embed_url,
+            "slug": norm,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+# Portal SSO bearer-token auth: accepts EITHER the existing vd_portal_session
+# cookie (standalone PIN login) OR an Authorization: Bearer <portal_sso_token>
+# whose verified slug == path slug (cross-client token -> 403).
+def _require_portal_session_or_sso(request: Request, slug: str) -> str:
+    norm_slug = (slug or "").strip().lower()
+
+    bearer = request.headers.get("authorization") or request.headers.get("Authorization") or ""
+    if bearer.strip().lower().startswith("bearer "):
+        token = bearer.strip()[7:].strip()
+        payload = security.verify_portal_sso_token(token)
+        if payload is None:
+            raise HTTPException(status_code=401, detail="Portal authentication required")
+        if payload["slug"] != norm_slug:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: portal token does not grant access to this client",
+            )
+        client = db.get_client(norm_slug)
+        if client is None or not client.get("portal_enabled"):
+            raise HTTPException(status_code=404, detail="Client portal not found or disabled")
+        return norm_slug
+
+    return _require_portal_session(request, norm_slug)
+
+
+class ClientSyncDataRequest(BaseModel):
+    business_name: str | None = Field(default=None, max_length=300)
+    timings: str | None = Field(default=None, max_length=2000)
+    pricing: str | None = Field(default=None, max_length=4000)
+    services: list[Any] | None = None
+    products: list[Any] | None = None
+    announcements: str | None = Field(default=None, max_length=2000)
+    custom_notes: str | None = Field(default=None, max_length=4000)
+    items: list[Any] | None = None
+
+
+def _format_live_knowledge(payload: dict[str, Any]) -> str:
+    """Sanitize/flexibly-format a structured sync payload into compact readable text."""
+    def _clean(v: Any, limit: int) -> str:
+        s = ""
+        if isinstance(v, str):
+            s = v
+        elif isinstance(v, (int, float)):
+            s = str(v)
+        s = " ".join(str(v).split()) if s else ""
+        return s[:limit].strip()
+
+    lines: list[str] = []
+    if payload.get("business_name"):
+        lines.append(f"Business Name: {_clean(payload.get('business_name'), 300)}")
+    if payload.get("timings"):
+        lines.append(f"Timings: {_clean(payload.get('timings'), 2000)}")
+    if payload.get("pricing"):
+        lines.append(f"Pricing: {_clean(payload.get('pricing'), 4000)}")
+    for key, label in (("services", "Services"), ("products", "Products")):
+        raw = payload.get(key)
+        if raw:
+            parts: list[str] = []
+            if isinstance(raw, (list, tuple)):
+                for it in raw:
+                    if isinstance(it, dict):
+                        name = _clean(it.get("name") or it.get("title") or "", 200)
+                        desc = _clean(it.get("description") or it.get("desc") or it.get("price") or "", 300)
+                        if name or desc:
+                            parts.append(f"{name}: {desc}".strip(": ").strip())
+                    else:
+                        val = _clean(it, 300)
+                        if val:
+                            parts.append(val)
+            else:
+                val = _clean(raw, 2000)
+                if val:
+                    parts.append(val)
+            if parts:
+                lines.append(f"{label}: " + "; ".join(parts))
+    if payload.get("announcements"):
+        lines.append(f"Announcements: {_clean(payload.get('announcements'), 2000)}")
+    if payload.get("custom_notes"):
+        lines.append(f"Notes: {_clean(payload.get('custom_notes'), 4000)}")
+    # Flexible items: [...]
+    raw_items = payload.get("items")
+    if raw_items and isinstance(raw_items, (list, tuple)):
+        parts: list[str] = []
+        for it in raw_items:
+            if isinstance(it, dict):
+                bits = [f"{k}: {_clean(vv, 200)}" for k, vv in it.items() if _clean(vv, 200)]
+                if bits:
+                    parts.append(" ".join(bits))
+            else:
+                val = _clean(it, 300)
+                if val:
+                    parts.append(val)
+        if parts:
+            lines.append("Updates: " + "; ".join(parts))
+
+    return "\n".join(lines)
+
+
+@app.post("/api/clients/{slug}/sync-data")
+async def api_client_sync_data(slug: str, request: Request) -> JSONResponse:
+    """Accept a live business-data payload from the client website /admin.
+
+    Auth: server-to-server via ``X-VoiceDesk-Key`` OR a valid admin session.
+    Enforces a strict 20 KB JSON body cap. Formats the payload into compact
+    ``live_knowledge`` (never touching the base ``system_prompt``).
+    """
+    norm = (slug or "").strip().lower()
+    client = db.get_client(norm)
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+    if not client.get("is_active"):
+        raise HTTPException(status_code=403, detail="Client integration is disabled")
+
+    header_key = request.headers.get(INTEGRATION_KEY_HEADER)
+    has_admin_session = bool(_session_user(request))
+    key_ok = verify_client_integration_key(norm, header_key) if header_key else False
+    if not (key_ok or has_admin_session):
+        raise HTTPException(status_code=401, detail="Invalid or missing integration key")
+
+    raw_body = await request.body()
+    if len(raw_body) > LIVE_KNOWLEDGE_MAX_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="Payload too large — live data sync is capped at 20 KB.",
+        )
+    if not raw_body or not raw_body.strip():
+        raise HTTPException(status_code=422, detail="Empty payload")
+    try:
+        parsed = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid JSON body") from exc
+    if not isinstance(parsed, dict):
+        raise HTTPException(status_code=422, detail="Payload must be a JSON object")
+
+    formatted = _format_live_knowledge(parsed)
+    if not formatted:
+        raise HTTPException(status_code=422, detail="No recognizable live data fields provided")
+
+    now_iso = db.utc_now_iso()
+    if not db.set_client_live_knowledge(norm, formatted, updated_at=now_iso):
+        raise HTTPException(status_code=404, detail="Client not found")
+
+    return JSONResponse(
+        status_code=200,
+        content={
+            "slug": norm,
+            "synced": True,
+            "live_knowledge_updated_at": now_iso,
+            "char_count": len(formatted),
+        },
         headers={"Cache-Control": "no-store"},
     )
 

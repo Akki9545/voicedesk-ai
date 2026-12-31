@@ -420,6 +420,7 @@ def _build_llm(
     business_name: str | None = None,
     language: str = DEFAULT_LANGUAGE,
     custom_system_prompt: str | None = None,
+    live_data: str | None = None,
 ) -> GoogleLLMService | OpenAILLMService:
     s = get_settings()
     resolved_language = normalize_language(language)
@@ -428,6 +429,7 @@ def _build_llm(
         business_name=business_name,
         language=resolved_language,
         custom_system_prompt=custom_system_prompt,
+        live_data=live_data,
     )
     if s.llm_provider == "gemini":
         if not s.gemini_configured:
@@ -534,6 +536,7 @@ def build_voice_services(
     business_name: str | None = None,
     language: str = DEFAULT_LANGUAGE,
     custom_system_prompt: str | None = None,
+    live_data: str | None = None,
 ) -> tuple[SarvamRealtimeSTTService | DeepgramSTTService,
            GoogleLLMService | OpenAILLMService,
            SarvamTTSService]:
@@ -547,6 +550,7 @@ def build_voice_services(
             business_name=business_name,
             language=resolved_language,
             custom_system_prompt=custom_system_prompt,
+            live_data=live_data,
         ),
         _build_tts(
             speaker=tts_speaker,
@@ -629,6 +633,7 @@ async def start_voice_session(
     lead_source: str = "voice",
     client_id: str | None = None,
     custom_system_prompt: str | None = None,
+    live_data: str | None = None,
     max_session_seconds: int | None = None,
     wrap_up_seconds: int | None = None,
     on_lead=None,
@@ -682,6 +687,7 @@ async def start_voice_session(
         business_name=resolved_business,
         language=resolved_language,
         custom_system_prompt=custom_system_prompt,
+        live_data=live_data,
     )
 
     logger.info(

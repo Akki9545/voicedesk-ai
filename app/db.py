@@ -198,6 +198,9 @@ def init_db(db_path: Path | None = None) -> Path:
                     portal_enabled           INTEGER NOT NULL DEFAULT 1
                                              CHECK (portal_enabled IN (0, 1)),
                     portal_pin_hash          TEXT NOT NULL DEFAULT '',
+                    integration_key_hash     TEXT NOT NULL DEFAULT '',
+                    live_knowledge           TEXT NOT NULL DEFAULT '',
+                    live_knowledge_updated_at TEXT NOT NULL DEFAULT '',
                     created_at               TEXT NOT NULL,
                     updated_at               TEXT NOT NULL
                 );
@@ -296,6 +299,19 @@ def init_db(db_path: Path | None = None) -> Path:
             if "portal_pin_hash" not in client_cols:
                 conn.execute(
                     "ALTER TABLE clients ADD COLUMN portal_pin_hash TEXT NOT NULL DEFAULT ''"
+                )
+            # Phase 3C: per-client SSO integration key (salted hash) + live data sync.
+            if "integration_key_hash" not in client_cols:
+                conn.execute(
+                    "ALTER TABLE clients ADD COLUMN integration_key_hash TEXT NOT NULL DEFAULT ''"
+                )
+            if "live_knowledge" not in client_cols:
+                conn.execute(
+                    "ALTER TABLE clients ADD COLUMN live_knowledge TEXT NOT NULL DEFAULT ''"
+                )
+            if "live_knowledge_updated_at" not in client_cols:
+                conn.execute(
+                    "ALTER TABLE clients ADD COLUMN live_knowledge_updated_at TEXT NOT NULL DEFAULT ''"
                 )
             # Seed missing settings keys from .env/defaults without overwriting user edits.
             for key, val in defaults.items():
@@ -1166,6 +1182,12 @@ def _normalize_client_row(row: sqlite3.Row) -> dict[str, Any]:
     raw_portal_enabled = data.get("portal_enabled")
     data["portal_enabled"] = 1 if (raw_portal_enabled is None or raw_portal_enabled) else 0
     data["has_portal_pin"] = bool(pin_hash)
+    # Phase 3C: SSO integration key (salted hash, never exposed) + live data sync.
+    key_hash = str(data.get("integration_key_hash", "") or "")
+    data["integration_key_hash"] = key_hash
+    data["has_integration_key"] = bool(key_hash)
+    data["live_knowledge"] = str(data.get("live_knowledge", "") or "")
+    data["live_knowledge_updated_at"] = str(data.get("live_knowledge_updated_at", "") or "")
     if "lead_count" in data:
         data["lead_count"] = int(data.get("lead_count") or 0)
     return data
@@ -1231,8 +1253,9 @@ def create_client(
                     webhook_url, is_active, monthly_voice_limit_mins,
                     voice_seconds_used, usage_month, notify_phone,
                     quick_chips, portal_enabled, portal_pin_hash,
+                    integration_key_hash, live_knowledge, live_knowledge_updated_at,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', '', ?, ?)
                 """,
                 (
                     norm_slug,
@@ -1310,6 +1333,84 @@ def get_client_portal_pin_hash(
         return str(row["portal_pin_hash"])
     finally:
         conn.close()
+
+
+def set_client_integration_key_hash(
+    slug: str,
+    key_hash: str,
+    *,
+    db_path: Path | None = None,
+) -> bool:
+    """Persist ONLY the salted hash of a client's SSO integration key (never plaintext)."""
+    norm = (slug or "").strip().lower()
+    if not norm:
+        return False
+    target = Path(db_path) if db_path is not None else DB_PATH
+    with _WRITE_LOCK:
+        conn = _connect(target)
+        try:
+            cur = conn.execute(
+                "UPDATE clients SET integration_key_hash = ?, updated_at = ? WHERE slug = ?",
+                (str(key_hash or ""), utc_now_iso(), norm),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def get_client_integration_key_hash(
+    slug: str,
+    *,
+    db_path: Path | None = None,
+) -> str:
+    """Internal helper: return a client's stored ``integration_key_hash`` (never expose via API)."""
+    norm = (slug or "").strip().lower()
+    if not norm:
+        return ""
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT integration_key_hash FROM clients WHERE slug = ?",
+            (norm,),
+        ).fetchone()
+        if row is None or not row["integration_key_hash"]:
+            return ""
+        return str(row["integration_key_hash"])
+    finally:
+        conn.close()
+
+
+def set_client_live_knowledge(
+    slug: str,
+    live_knowledge: str,
+    *,
+    updated_at: str,
+    db_path: Path | None = None,
+) -> bool:
+    """Store a client's formatted live business data + current ISO timestamp.
+
+    This never touches the client's base ``system_prompt``.
+    """
+    norm = (slug or "").strip().lower()
+    if not norm:
+        return False
+    target = Path(db_path) if db_path is not None else DB_PATH
+    with _WRITE_LOCK:
+        conn = _connect(target)
+        try:
+            cur = conn.execute(
+                """
+                UPDATE clients
+                SET live_knowledge = ?, live_knowledge_updated_at = ?, updated_at = ?
+                WHERE slug = ?
+                """,
+                (str(live_knowledge or ""), str(updated_at or ""), utc_now_iso(), norm),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
 
 
 def get_client(slug: str | None, *, db_path: Path | None = None) -> dict[str, Any] | None:
