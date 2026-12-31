@@ -1061,18 +1061,19 @@ async def widget_frame() -> FileResponse:
     return FileResponse(_STATIC_DIR / "widget-frame.html")
 
 
-_WIDGET_JS_PLACEHOLDER = "__WIDGET_SERVER_ORIGIN__"
+_WIDGET_JS_PLACEHOLDER = '"__WIDGET_SERVER_ORIGIN__"'
 
 
 @app.get("/widget.js", response_model=None, include_in_schema=False)
 async def widget_js(request: Request) -> Response:
     """Serve the 1-line public embed script that injects the floating button.
 
-    Public. The static template at ``static/widget.js`` carries a
-    ``__WIDGET_SERVER_ORIGIN__`` placeholder that is replaced, per request,
-    with this deployment's public origin so the embed's iframe/API calls
-    point back at *this* server (never a hardcoded loopback address). The
-    origin is resolved by :func:`app.widget.widget_public_root` from
+    Public. The static template at ``static/widget.js`` carries a quoted
+    ``"__WIDGET_SERVER_ORIGIN__"`` string-literal placeholder that is replaced
+    once per request with ``json.dumps(root)`` so the injected value is always
+    a single valid JavaScript string literal pointing back at *this* server
+    (never a hardcoded loopback address and never double-quoted). The origin
+    is resolved by :func:`app.widget.widget_public_root` from
     ``PUBLIC_BASE_URL`` (if set) or the request's ``Host`` /
     ``X-Forwarded-Proto`` / ``X-Forwarded-Host`` headers. It reads its
     (secret-free) config from ``GET /api/widget/config`` and opens the
@@ -1080,7 +1081,11 @@ async def widget_js(request: Request) -> Response:
     """
     root = widget.widget_public_root(request.headers)
     template = (_STATIC_DIR / "widget.js").read_text(encoding="utf-8")
-    body = template.replace(_WIDGET_JS_PLACEHOLDER, json.dumps(root))
+    if template.count(_WIDGET_JS_PLACEHOLDER) != 1:
+        raise RuntimeError(
+            f"Expected exactly 1 {_WIDGET_JS_PLACEHOLDER} placeholder in static/widget.js"
+        )
+    body = template.replace(_WIDGET_JS_PLACEHOLDER, json.dumps(root), 1)
     # The body differs per Host only when PUBLIC_BASE_URL is unset; vary on it.
     vary = "Host" if not get_settings().public_base_url else "Accept-Encoding"
     return Response(content=body, media_type="application/javascript", headers={"Vary": vary})

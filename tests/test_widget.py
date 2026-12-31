@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -406,12 +408,47 @@ class TestWidgetScriptOrigin(WidgetBase):
         self.assertEqual(r.status_code, 200, r.text)
         return r
 
+    def _assert_valid_js(self, content: bytes) -> None:
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not installed")
+        with tempfile.NamedTemporaryFile(suffix=".js", delete=False) as tmp:
+            tmp.write(content)
+            tmp_path = tmp.name
+        try:
+            proc = subprocess.run(
+                [node, "--check", tmp_path],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"node --check failed:\n{proc.stderr}")
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
     def test_prod_host_injects_public_origin(self):
         body = self._body().text
-        # The public origin *is* present and https (forced for a public host).
-        self.assertIn(f'"https://{self._PROD_HOST}"', body)
+        # The public origin *is* present as a single valid JS string literal.
+        self.assertIn(f'const WIDGET_SERVER_ORIGIN = "https://{self._PROD_HOST}";', body)
+        self.assertNotIn('""https://', body)
         # The un-substituted placeholder is gone from the served copy.
-        self.assertNotIn('WIDGET_SERVER_ORIGIN = "__WIDGET_SERVER_ORIGIN__"', body)
+        self.assertNotIn("__WIDGET_SERVER_ORIGIN__", body)
+
+    def test_prod_host_widget_js_passes_node_syntax_check(self):
+        r = self.client.get(
+            "/widget.js",
+            headers={
+                "Host": self._PROD_HOST,
+                "X-Forwarded-Proto": "https",
+            },
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn(f'const WIDGET_SERVER_ORIGIN = "https://{self._PROD_HOST}";', r.text)
+        self.assertNotIn('""https://', r.text)
+        self.assertNotIn("__WIDGET_SERVER_ORIGIN__", r.text)
+        self._assert_valid_js(r.content)
 
     def test_prod_host_never_outputs_loopback_or_invalid_sandbox(self):
         body = self._body().text
@@ -435,9 +472,11 @@ class TestWidgetScriptOrigin(WidgetBase):
         self.assertEqual(r.status_code, 200)
         self.assertNotIn("127.0.0.1:8000", r.text)
         self.assertNotIn("127.0.0.1", r.text)
-        # The placeholder remains (no usable origin) so the client's
-        # fallback path (script-tag URL) kicks in.
-        self.assertIn("WIDGET_SERVER_ORIGIN", r.text)
+        # The placeholder becomes an empty JS string literal (no usable origin)
+        # so the client's fallback path (script-tag URL) kicks in validly.
+        self.assertIn('const WIDGET_SERVER_ORIGIN = "";', r.text)
+        self.assertNotIn('""""', r.text)
+        self._assert_valid_js(r.content)
 
     def test_public_base_url_wins_over_headers(self):
         # PUBLIC_BASE_URL, when set, is the canonical origin regardless of

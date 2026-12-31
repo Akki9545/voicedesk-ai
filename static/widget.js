@@ -39,9 +39,9 @@
   // This embed runs on a customer site, so `location.origin` is the customer's
   // host, not ours. The iframe and API calls must point back at the deployment
   // that served this script. The server bakes that origin into the copy it
-  // serves by replacing the raw WIDGET_SERVER_ORIGIN token in the constant
-  // below (from PUBLIC_BASE_URL, else the request's Host / X-Forwarded-Proto
-  // headers). When substituted it holds a concrete https(s) origin, or ""
+  // serves by replacing the quoted placeholder literal in the
+  // constant below with a JSON-encoded string literal (from PUBLIC_BASE_URL,
+  // else the request's Host / X-Forwarded-Proto headers). When substituted it holds a concrete https(s) origin, or ""
   // when nothing usable was found (e.g. a loopback Host we refuse to inject).
   // The marker WIDGET_ORIGIN_UNSET is built from two concatenated literals so
   // the server's single-token replace cannot clobber it — it detects a
