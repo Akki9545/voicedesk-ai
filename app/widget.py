@@ -38,12 +38,14 @@ from app.config import get_settings
 WIDGET_TOKEN_TTL_SEC = security.WIDGET_TOKEN_TTL_SEC
 LEAD_SOURCE_WIDGET = "website_widget"
 LEAD_SOURCE_WIDGET_CHAT = "website_widget_chat"
+VOICE_QUOTA_EXCEEDED_MSG = "Monthly voice quota reached. Chat mode remains available."
 
 # Strict patterns to prevent CSP header injection, CSS injection, and malformed slugs.
 _UNSAFE_ORIGIN_CHARS_RE = re.compile(r"[\s;\"'<>`\\*\x00-\x1f\x7f]")
 _HOSTNAME_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _CLIENT_SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_PHONE_ALLOWED_CHARS_RE = re.compile(r"^[0-9+\-\s()]+$")
 _LOCAL_DEV_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1"})
 
 
@@ -91,6 +93,49 @@ def sanitize_brand_color(raw: str | None, *, default: str = "#6366f1") -> str:
     if len(val) == 4:
         val = f"#{val[1]*2}{val[2]*2}{val[3]*2}"
     return val
+
+
+def sanitize_notify_phone(raw: str | None) -> str:
+    """Validate and normalize an optional owner WhatsApp phone number to digits."""
+    val = (raw or "").strip()
+    if not val:
+        return ""
+    if not _PHONE_ALLOWED_CHARS_RE.match(val):
+        raise ValueError("notify_phone must contain only digits (optional +, spaces, dashes, or parentheses)")
+    digits = re.sub(r"\D+", "", val)
+    if not (7 <= len(digits) <= 15):
+        raise ValueError("notify_phone must contain 7 to 15 digits")
+    return digits
+
+
+def get_effective_client_mode(client: dict[str, Any]) -> tuple[str, bool]:
+    """Return ``(effective_mode, quota_exceeded)`` for a client record.
+
+    * ``monthly_voice_limit_mins == 0`` means unlimited voice usage.
+    * When ``usage_month`` differs from the current UTC ``YYYY-MM``, used
+      seconds are treated as ``0`` (automatic month rollover).
+    * When ``monthly_voice_limit_mins > 0`` and
+      ``voice_seconds_used >= monthly_voice_limit_mins * 60``:
+      - ``quota_exceeded`` is ``True``.
+      - Configured ``mode == 'both'`` degrades ``effective_mode`` to ``'chat'``.
+      - Configured ``mode == 'voice'`` stays ``'voice'`` (new voice sessions are
+        blocked cleanly by token/WS gates).
+    """
+    configured_mode = str(client.get("mode") or "both").strip().lower()
+    if configured_mode not in db.VALID_CLIENT_MODES:
+        configured_mode = "both"
+
+    raw_limit = client.get("monthly_voice_limit_mins")
+    limit_mins = 150 if raw_limit is None else max(0, int(raw_limit))
+
+    cur_month = db.current_usage_month()
+    usage_month = str(client.get("usage_month") or "").strip()
+    used_secs = max(0, int(client.get("voice_seconds_used") or 0)) if usage_month == cur_month else 0
+
+    quota_exceeded = limit_mins > 0 and used_secs >= limit_mins * 60
+    if quota_exceeded and configured_mode == "both":
+        return "chat", True
+    return configured_mode, quota_exceeded
 
 
 def sanitize_origin(raw: str | None) -> str:
@@ -425,6 +470,7 @@ def widget_config_public_for_client(client: dict[str, Any]) -> dict[str, Any]:
     """Safe, secret-free public widget config for a specific active client."""
     s = get_settings()
     max_seconds = min(max(1, int(client.get("max_seconds") or 60)), 90)
+    effective_mode, quota_exceeded = get_effective_client_mode(client)
     return {
         "enabled": bool(client.get("is_active")),
         "client": client["slug"],
@@ -432,7 +478,8 @@ def widget_config_public_for_client(client: dict[str, Any]) -> dict[str, Any]:
         "niche": client["niche"],
         "brand_color": client["brand_color"],
         "default_language": client["default_language"],
-        "mode": client["mode"],
+        "mode": effective_mode,
+        "quota_exceeded": quota_exceeded,
         "max_seconds": max_seconds,
         "wrap_up_seconds": max(5, max_seconds - 12),
         "max_concurrent": int(s.widget_max_concurrent or 3),
@@ -444,12 +491,14 @@ def widget_config_public_for_client(client: dict[str, Any]) -> dict[str, Any]:
 
 def widget_client_embed_config(client: dict[str, Any]) -> dict[str, Any]:
     """Safe client payload injected into ``/widget.js?client=<slug>`` and ``/widget-frame``."""
+    effective_mode, quota_exceeded = get_effective_client_mode(client)
     return {
         "slug": client["slug"],
         "business_name": client["business_name"],
         "niche": client["niche"],
         "brand_color": client["brand_color"],
-        "mode": client["mode"],
+        "mode": effective_mode,
+        "quota_exceeded": quota_exceeded,
         "default_language": client["default_language"],
         "max_seconds": min(max(1, int(client.get("max_seconds") or 60)), 90),
     }
@@ -600,6 +649,7 @@ def build_widget_ws_url(
 __all__ = [
     "LEAD_SOURCE_WIDGET",
     "LEAD_SOURCE_WIDGET_CHAT",
+    "VOICE_QUOTA_EXCEEDED_MSG",
     "WIDGET_TOKEN_TTL_SEC",
     "build_client_embed_snippet",
     "build_embed_snippet",
@@ -607,6 +657,7 @@ __all__ = [
     "client_ip_from_headers",
     "env_widget_allowed_origins",
     "generate_unique_slug",
+    "get_effective_client_mode",
     "issue_widget_token",
     "normalize_origin",
     "normalize_slug",
@@ -616,6 +667,7 @@ __all__ = [
     "safe_origin_list",
     "sanitize_allowed_origins",
     "sanitize_brand_color",
+    "sanitize_notify_phone",
     "sanitize_origin",
     "slugify_business_name",
     "validate_widget_token",

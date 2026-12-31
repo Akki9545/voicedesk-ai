@@ -737,7 +737,7 @@ def _resolve_host_safely(hostname: str) -> tuple[bool, str]:
     ):
         return False, "webhook host must not be a localhost / private hostname"
     try:
-        infos = socket.getaddrinfo(bare, None, socket.AF_INET or socket.AF_INET6, socket.SOCK_STREAM)
+        infos = socket.getaddrinfo(bare, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
     except OSError as exc:
         return False, f"cannot resolve webhook host '{bare}': {exc}"
     for info in infos:
@@ -778,6 +778,35 @@ def is_internal_receiver_url(url: str, *, request_origin: str | None = None) -> 
     return bool(request_origin) and origin.rstrip("/") == request_origin.rstrip("/")
 
 
+def validate_public_http_url(url: str, *, label: str = "url") -> tuple[bool, str]:
+    """Strictly validate an external ``http://`` or ``https://`` URL against SSRF.
+
+    Blocks non-http(s) schemes, embedded credentials, invalid ports, loopback,
+    private, link-local, cloud-metadata, reserved, multicast, and unspecified
+    addresses (with zero internal-receiver exception).
+    """
+    raw = (url or "").strip()
+    if not raw:
+        return False, f"{label} cannot be empty"
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return False, f"{label} contains disallowed control characters"
+    parsed = urlparse(raw)
+    if parsed.scheme not in {"http", "https"}:
+        return False, f"{label} must use http:// or https://"
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return False, f"{label} must not contain credentials"
+    hostname = parsed.hostname or ""
+    if not hostname:
+        return False, f"{label} is missing a host"
+    try:
+        port = parsed.port
+    except ValueError:
+        return False, f"{label} port is invalid"
+    if port is not None and not (1 <= port <= 65535):
+        return False, f"{label} port is invalid"
+    return _resolve_host_safely(hostname)
+
+
 def validate_outbound_webhook_url(url: str, *, request_origin: str | None = None) -> tuple[bool, str]:
     """Validate a user-supplied outgoing webhook URL (scheme + SSRF checks).
 
@@ -800,14 +829,18 @@ def validate_outbound_webhook_url(url: str, *, request_origin: str | None = None
     hostname = parsed.hostname or ""
     if not hostname:
         return False, "webhook_url is missing a host"
-    if parsed.port is not None and not (1 <= parsed.port <= 65535):
+    try:
+        port = parsed.port
+    except ValueError:
+        return False, "webhook_url port is invalid"
+    if port is not None and not (1 <= port <= 65535):
         return False, "webhook_url port is invalid"
 
     # Sanctioned internal test-receiver exception (delivered in-process).
     if is_internal_receiver_url(raw, request_origin=request_origin):
         return True, ""
 
-    ok, reason = _resolve_host_safely(hostname)
+    ok, reason = validate_public_http_url(raw, label="webhook_url")
     if not ok:
         return False, reason
     return True, ""
@@ -841,6 +874,7 @@ __all__ = [
     "reset_login_failures",
     "session_secret_configured",
     "validate_outbound_webhook_url",
+    "validate_public_http_url",
     "verify_admin_password",
     "verify_turnstile",
     "ws_acquire_session",

@@ -332,6 +332,12 @@
     }
 
     /* Message banners */
+    .quota-note {
+      font-size: 11px; line-height: 1.35; padding: 6px 10px; border-radius: 9px;
+      border: 1px solid #fde68a; background: #fffbeb; color: #92400e;
+      text-align: center; flex-shrink: 0;
+    }
+    .quota-note[hidden] { display: none !important; }
     .banner {
       font-size: 11.5px; line-height: 1.4; padding: 8px 10px; border-radius: 10px;
       border: 1px solid var(--border); background: #f8fafc; color: var(--text-2);
@@ -482,6 +488,8 @@
         </button>
       </div>
 
+      <div class="quota-note" id="quotaNote" role="status" aria-live="polite" hidden></div>
+
       <div class="lang-row">
         <label for="langSelect">Language</label>
         <select id="langSelect" class="lang-select">
@@ -583,6 +591,7 @@
       CLIENT_DATA && ['both', 'voice', 'chat'].includes(CLIENT_DATA.mode)
         ? CLIENT_DATA.mode
         : 'both';
+    const CLIENT_QUOTA_EXCEEDED = Boolean(CLIENT_DATA && CLIENT_DATA.quota_exceeded);
     const NICHE = ((CLIENT_DATA && CLIENT_DATA.niche) || qs.get('niche') || '').trim();
     const BUSINESS = ((CLIENT_DATA && CLIENT_DATA.business_name) || qs.get('business') || '').trim();
     const DEFAULT_LANG = (
@@ -611,6 +620,7 @@
       closeBtn: $('closeWidgetBtn'),
       modeTabs: document.querySelector('.mode-tabs'),
       tabVoice: $('tabVoice'), tabChat: $('tabChat'),
+      quotaNote: $('quotaNote'),
       voicePanel: $('voicePanel'), chatPanel: $('chatPanel'),
       chatMessages: $('chatMessages'), chatEmpty: $('chatEmpty'),
       chatForm: $('chatForm'), chatInput: $('chatInput'), chatSend: $('chatSendBtn'),
@@ -629,6 +639,7 @@
 
     let config = {
       enabled: false,
+      quota_exceeded: CLIENT_QUOTA_EXCEEDED,
       max_seconds: INITIAL_MAX_SECONDS,
       wrap_up_seconds: Math.max(5, INITIAL_MAX_SECONDS - 12),
       max_concurrent: 3,
@@ -959,7 +970,12 @@
           document.documentElement.style.setProperty('--accent', c.brand_color);
         }
         applyHeader();
-        if (c.mode === 'chat' || c.mode === 'voice') applyClientMode(c.mode);
+        if (typeof c.quota_exceeded === 'boolean') {
+          config.quota_exceeded = c.quota_exceeded;
+        }
+        if (c.mode === 'chat' || c.mode === 'voice' || c.mode === 'both') {
+          applyClientMode(c.mode);
+        }
         if (config.turnstile_required && config.turnstile_site_key) {
           renderTurnstile();
         }
@@ -995,12 +1011,13 @@
         el.mic.setAttribute('aria-label', 'End voice call');
         el.lang.disabled = true;
       } else {
+        const voiceBlocked = !config.enabled || (Boolean(config.quota_exceeded) && allowedMode === 'voice');
         el.end.hidden = true;
         el.end.style.display = 'none';
         el.start.hidden = false;
         el.start.style.display = 'inline-flex';
-        el.start.disabled = !config.enabled;
-        el.mic.disabled = !config.enabled;
+        el.start.disabled = voiceBlocked;
+        el.mic.disabled = voiceBlocked;
         el.mic.setAttribute('aria-label', 'Start voice call');
         el.lang.disabled = false;
         resetWaveformVisuals();
@@ -1276,6 +1293,10 @@
       if (isVoiceActive || isStarting) return;
       if (!config.enabled) {
         showBanner('err', 'The AI receptionist is not enabled on this site yet. Please try again later.');
+        return;
+      }
+      if (config.quota_exceeded) {
+        showBanner('err', 'Monthly voice quota reached. Chat mode remains available.');
         return;
       }
       clearTimeout(pendingAutoCloseTimer);
@@ -1626,26 +1647,53 @@
     function applyClientMode(mode) {
       const m = ['both', 'voice', 'chat'].includes(mode) ? mode : 'both';
       allowedMode = m;
+      const quotaHit = Boolean(config.quota_exceeded);
       if (m === 'chat') {
         el.tabVoice.hidden = true;
+        el.tabVoice.disabled = true;
         el.tabVoice.style.display = 'none';
         el.tabChat.hidden = false;
+        el.tabChat.disabled = false;
         el.tabChat.style.display = '';
         if (el.modeTabs) el.modeTabs.style.display = 'none';
+        if (el.quotaNote) {
+          if (quotaHit) {
+            el.quotaNote.textContent = 'Monthly voice quota reached — chat mode remains available.';
+            el.quotaNote.hidden = false;
+          } else {
+            el.quotaNote.hidden = true;
+          }
+        }
         switchMode('chat');
       } else if (m === 'voice') {
         el.tabChat.hidden = true;
+        el.tabChat.disabled = true;
         el.tabChat.style.display = 'none';
         el.tabVoice.hidden = false;
+        el.tabVoice.disabled = quotaHit;
         el.tabVoice.style.display = '';
         if (el.modeTabs) el.modeTabs.style.display = 'none';
+        if (el.quotaNote) {
+          if (quotaHit) {
+            el.quotaNote.textContent = 'Monthly voice quota reached. Please try again next month.';
+            el.quotaNote.hidden = false;
+          } else {
+            el.quotaNote.hidden = true;
+          }
+        }
         switchMode('voice');
+        if (quotaHit && !isVoiceActive && !isStarting) {
+          setStage('idle', 'Monthly voice quota reached', 'Please try again next month.');
+        }
       } else {
         el.tabVoice.hidden = false;
+        el.tabVoice.disabled = false;
         el.tabVoice.style.display = '';
         el.tabChat.hidden = false;
+        el.tabChat.disabled = false;
         el.tabChat.style.display = '';
         if (el.modeTabs) el.modeTabs.style.display = '';
+        if (el.quotaNote) el.quotaNote.hidden = true;
       }
     }
 
@@ -1794,6 +1842,10 @@
       if (chatBusy) return;
       if (!config.enabled) {
         showBanner('err', 'The AI receptionist is not enabled on this site yet. Please try again later.');
+        return;
+      }
+      if (config.quota_exceeded) {
+        showBanner('err', 'Monthly voice quota reached. Chat mode remains available.');
         return;
       }
       const message = (el.chatInput.value || '').trim();
@@ -1981,7 +2033,7 @@
       document.documentElement.style.setProperty('--accent', CLIENT_DATA.brand_color);
     }
     applyHeader();
-    if (CLIENT_MODE !== 'both') applyClientMode(CLIENT_MODE);
+    if (CLIENT_MODE !== 'both' || CLIENT_QUOTA_EXCEEDED) applyClientMode(CLIENT_MODE);
     syncChatControls();
     if (window.parent && window.parent !== window) {
       try { window.parent.postMessage({ type: 'voicedesk:ready' }, '*'); } catch (_) {}

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import math
 import os
 import sqlite3
 import threading
@@ -76,6 +77,14 @@ def invalidate_client_origins_cache(*, db_path: Path | None = None) -> None:
 def utc_now_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format."""
     return _dt.datetime.now(_dt.timezone.utc).isoformat()
+
+
+def current_usage_month(*, now: _dt.datetime | None = None) -> str:
+    """Return current UTC billing/usage month formatted as ``YYYY-MM``."""
+    dt = now if now is not None else _dt.datetime.now(_dt.timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_dt.timezone.utc)
+    return dt.astimezone(_dt.timezone.utc).strftime("%Y-%m")
 
 
 def _parse_iso(ts: str | None) -> _dt.datetime | None:
@@ -160,21 +169,25 @@ def init_db(db_path: Path | None = None) -> Path:
                 );
 
                 CREATE TABLE IF NOT EXISTS clients (
-                    slug             TEXT PRIMARY KEY,
-                    business_name    TEXT NOT NULL,
-                    niche            TEXT NOT NULL DEFAULT 'dental_clinic',
-                    allowed_origins  TEXT NOT NULL DEFAULT '',
-                    system_prompt    TEXT NOT NULL DEFAULT '',
-                    brand_color      TEXT NOT NULL DEFAULT '#6366f1',
-                    default_language TEXT NOT NULL DEFAULT 'hi-IN',
-                    max_seconds      INTEGER NOT NULL DEFAULT 60,
-                    mode             TEXT NOT NULL DEFAULT 'both'
-                                     CHECK (mode IN ('both', 'voice', 'chat')),
-                    webhook_url      TEXT NOT NULL DEFAULT '',
-                    is_active        INTEGER NOT NULL DEFAULT 1
-                                     CHECK (is_active IN (0, 1)),
-                    created_at       TEXT NOT NULL,
-                    updated_at       TEXT NOT NULL
+                    slug                     TEXT PRIMARY KEY,
+                    business_name            TEXT NOT NULL,
+                    niche                    TEXT NOT NULL DEFAULT 'dental_clinic',
+                    allowed_origins          TEXT NOT NULL DEFAULT '',
+                    system_prompt            TEXT NOT NULL DEFAULT '',
+                    brand_color              TEXT NOT NULL DEFAULT '#6366f1',
+                    default_language         TEXT NOT NULL DEFAULT 'hi-IN',
+                    max_seconds              INTEGER NOT NULL DEFAULT 60,
+                    mode                     TEXT NOT NULL DEFAULT 'both'
+                                             CHECK (mode IN ('both', 'voice', 'chat')),
+                    webhook_url              TEXT NOT NULL DEFAULT '',
+                    is_active                INTEGER NOT NULL DEFAULT 1
+                                             CHECK (is_active IN (0, 1)),
+                    monthly_voice_limit_mins INTEGER NOT NULL DEFAULT 150,
+                    voice_seconds_used       INTEGER NOT NULL DEFAULT 0,
+                    usage_month              TEXT NOT NULL DEFAULT '',
+                    notify_phone             TEXT NOT NULL DEFAULT '',
+                    created_at               TEXT NOT NULL,
+                    updated_at               TEXT NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS settings (
@@ -209,6 +222,24 @@ def init_db(db_path: Path | None = None) -> Path:
             if "client_id" not in cols:
                 conn.execute("ALTER TABLE leads ADD COLUMN client_id TEXT")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_leads_client_id ON leads(client_id)")
+            # Idempotently migrate clients table for Phase 2A quota & owner alerts.
+            client_cols = [row[1] for row in conn.execute("PRAGMA table_info(clients)").fetchall()]
+            if "monthly_voice_limit_mins" not in client_cols:
+                conn.execute(
+                    "ALTER TABLE clients ADD COLUMN monthly_voice_limit_mins INTEGER NOT NULL DEFAULT 150"
+                )
+            if "voice_seconds_used" not in client_cols:
+                conn.execute(
+                    "ALTER TABLE clients ADD COLUMN voice_seconds_used INTEGER NOT NULL DEFAULT 0"
+                )
+            if "usage_month" not in client_cols:
+                conn.execute(
+                    "ALTER TABLE clients ADD COLUMN usage_month TEXT NOT NULL DEFAULT ''"
+                )
+            if "notify_phone" not in client_cols:
+                conn.execute(
+                    "ALTER TABLE clients ADD COLUMN notify_phone TEXT NOT NULL DEFAULT ''"
+                )
             # Seed missing settings keys from .env/defaults without overwriting user edits.
             for key, val in defaults.items():
                 conn.execute(
@@ -906,6 +937,10 @@ _CLIENT_UPDATABLE_FIELDS = frozenset(
         "mode",
         "webhook_url",
         "is_active",
+        "monthly_voice_limit_mins",
+        "voice_seconds_used",
+        "usage_month",
+        "notify_phone",
     }
 )
 
@@ -914,6 +949,11 @@ def _normalize_client_row(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
     data["max_seconds"] = int(data.get("max_seconds") or 60)
     data["is_active"] = 1 if data.get("is_active") else 0
+    raw_limit = data.get("monthly_voice_limit_mins")
+    data["monthly_voice_limit_mins"] = 150 if raw_limit is None else max(0, int(raw_limit))
+    data["voice_seconds_used"] = max(0, int(data.get("voice_seconds_used") or 0))
+    data["usage_month"] = str(data.get("usage_month") or "")
+    data["notify_phone"] = str(data.get("notify_phone") or "")
     if "lead_count" in data:
         data["lead_count"] = int(data.get("lead_count") or 0)
     return data
@@ -945,12 +985,21 @@ def create_client(
     mode: str = "both",
     webhook_url: str = "",
     is_active: int = 1,
+    monthly_voice_limit_mins: int = 150,
+    voice_seconds_used: int = 0,
+    usage_month: str | None = None,
+    notify_phone: str = "",
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Insert a new client row and invalidate the cached active origin list."""
     norm_mode = (mode or "both").strip().lower()
     if norm_mode not in VALID_CLIENT_MODES:
         raise ValueError(f"Invalid mode '{mode}'. Must be one of {sorted(VALID_CLIENT_MODES)}.")
+    limit_mins = int(monthly_voice_limit_mins)
+    if limit_mins < 0:
+        raise ValueError("monthly_voice_limit_mins must be >= 0 (0 means unlimited).")
+    used_secs = max(0, int(voice_seconds_used))
+    month_val = current_usage_month() if usage_month is None else str(usage_month).strip()
     norm_slug = (slug or "").strip().lower()
     active_val = 1 if is_active else 0
     now = utc_now_iso()
@@ -964,8 +1013,10 @@ def create_client(
                 INSERT INTO clients (
                     slug, business_name, niche, allowed_origins, system_prompt,
                     brand_color, default_language, max_seconds, mode,
-                    webhook_url, is_active, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    webhook_url, is_active, monthly_voice_limit_mins,
+                    voice_seconds_used, usage_month, notify_phone,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     norm_slug,
@@ -979,6 +1030,10 @@ def create_client(
                     norm_mode,
                     (webhook_url or "").strip(),
                     active_val,
+                    limit_mins,
+                    used_secs,
+                    month_val,
+                    (notify_phone or "").strip(),
                     now,
                     now,
                 ),
@@ -994,11 +1049,17 @@ def create_client(
 
 
 def get_client(slug: str | None, *, db_path: Path | None = None) -> dict[str, Any] | None:
-    """Fetch a single client record by slug (case-insensitive), with lead_count."""
+    """Fetch a single client record by slug (case-insensitive), with lead_count.
+
+    Automatically resets ``voice_seconds_used`` to ``0`` and rolls
+    ``usage_month`` forward when the stored month differs from the current UTC
+    ``YYYY-MM``.
+    """
     norm = (slug or "").strip().lower()
     if not norm:
         return None
-    conn = _connect(db_path)
+    target = Path(db_path) if db_path is not None else DB_PATH
+    conn = _connect(target)
     try:
         row = conn.execute(
             """
@@ -1009,14 +1070,54 @@ def get_client(slug: str | None, *, db_path: Path | None = None) -> dict[str, An
             """,
             (norm,),
         ).fetchone()
-        return _normalize_client_row(row) if row is not None else None
     finally:
         conn.close()
+    if row is None:
+        return None
+
+    data = _normalize_client_row(row)
+    cur_month = current_usage_month()
+    if data["usage_month"] != cur_month:
+        with _WRITE_LOCK:
+            wconn = _connect(target)
+            try:
+                cur = wconn.execute(
+                    """
+                    UPDATE clients
+                    SET voice_seconds_used = 0, usage_month = ?, updated_at = ?
+                    WHERE slug = ? AND usage_month != ?
+                    """,
+                    (cur_month, utc_now_iso(), norm, cur_month),
+                )
+                wconn.commit()
+                if cur.rowcount > 0:
+                    data["voice_seconds_used"] = 0
+                    data["usage_month"] = cur_month
+                else:
+                    fresh = wconn.execute(
+                        """
+                        SELECT c.*,
+                               COALESCE((SELECT COUNT(*) FROM leads l WHERE l.client_id = c.slug), 0) AS lead_count
+                        FROM clients c
+                        WHERE c.slug = ?
+                        """,
+                        (norm,),
+                    ).fetchone()
+                    if fresh is not None:
+                        data = _normalize_client_row(fresh)
+            finally:
+                wconn.close()
+    return data
 
 
 def list_clients(*, db_path: Path | None = None) -> list[dict[str, Any]]:
-    """Return all clients (newest first) with per-client ``lead_count``."""
-    conn = _connect(db_path)
+    """Return all clients (newest first) with per-client ``lead_count``.
+
+    Automatically rolls over any client whose ``usage_month`` differs from the
+    current UTC ``YYYY-MM``.
+    """
+    target = Path(db_path) if db_path is not None else DB_PATH
+    conn = _connect(target)
     try:
         rows = conn.execute(
             """
@@ -1032,9 +1133,94 @@ def list_clients(*, db_path: Path | None = None) -> list[dict[str, Any]]:
             ORDER BY c.created_at DESC, c.rowid DESC
             """
         ).fetchall()
-        return [_normalize_client_row(r) for r in rows]
     finally:
         conn.close()
+
+    cur_month = current_usage_month()
+    results = [_normalize_client_row(r) for r in rows]
+    stale_slugs = [c["slug"] for c in results if c["usage_month"] != cur_month]
+    if stale_slugs:
+        now = utc_now_iso()
+        with _WRITE_LOCK:
+            wconn = _connect(target)
+            try:
+                for slug_val in stale_slugs:
+                    wconn.execute(
+                        """
+                        UPDATE clients
+                        SET voice_seconds_used = 0, usage_month = ?, updated_at = ?
+                        WHERE slug = ? AND usage_month != ?
+                        """,
+                        (cur_month, now, slug_val, cur_month),
+                    )
+                wconn.commit()
+                fresh_rows = wconn.execute(
+                    """
+                    SELECT c.*,
+                           COALESCE(lc.cnt, 0) AS lead_count
+                    FROM clients c
+                    LEFT JOIN (
+                        SELECT client_id, COUNT(*) AS cnt
+                        FROM leads
+                        WHERE client_id IS NOT NULL AND client_id != ''
+                        GROUP BY client_id
+                    ) lc ON lc.client_id = c.slug
+                    ORDER BY c.created_at DESC, c.rowid DESC
+                    """
+                ).fetchall()
+                results = [_normalize_client_row(r) for r in fresh_rows]
+            finally:
+                wconn.close()
+    return results
+
+
+def increment_client_voice_seconds(
+    slug: str,
+    seconds: int | float,
+    *,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Atomically increment a client's monthly ``voice_seconds_used``.
+
+    If ``usage_month`` differs from the current UTC ``YYYY-MM``, resets usage
+    to ``0`` before applying the increment so month rollovers never lose seconds
+    from a call that finishes in the new month.
+    """
+    norm = (slug or "").strip().lower()
+    if not norm:
+        return None
+    try:
+        raw_sec = float(seconds)
+    except (TypeError, ValueError):
+        raw_sec = 0.0
+    delta = math.ceil(raw_sec) if math.isfinite(raw_sec) and raw_sec > 0 else 0
+    cur_month = current_usage_month()
+    now = utc_now_iso()
+    target = Path(db_path) if db_path is not None else DB_PATH
+
+    with _WRITE_LOCK:
+        conn = _connect(target)
+        try:
+            cur = conn.execute(
+                """
+                UPDATE clients
+                SET voice_seconds_used = CASE
+                        WHEN usage_month = ? THEN COALESCE(voice_seconds_used, 0) + ?
+                        ELSE ?
+                    END,
+                    usage_month = ?,
+                    updated_at = ?
+                WHERE slug = ?
+                """,
+                (cur_month, delta, delta, cur_month, now, norm),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                return None
+        finally:
+            conn.close()
+
+    return get_client(norm, db_path=target)
 
 
 def update_client(
@@ -1060,6 +1246,13 @@ def update_client(
             filtered[key] = 1 if val else 0
         elif key == "max_seconds":
             filtered[key] = int(val)
+        elif key == "monthly_voice_limit_mins":
+            lim = int(val)
+            if lim < 0:
+                raise ValueError("monthly_voice_limit_mins must be >= 0 (0 means unlimited).")
+            filtered[key] = lim
+        elif key == "voice_seconds_used":
+            filtered[key] = max(0, int(val))
         elif key in {"niche", "brand_color"}:
             filtered[key] = str(val or "").strip().lower()
         elif key == "system_prompt":
@@ -1312,6 +1505,7 @@ __all__ = [
     "create_call",
     "create_client",
     "create_session",
+    "current_usage_month",
     "delete_client",
     "delete_session",
     "get_active_client_origins",
@@ -1323,6 +1517,7 @@ __all__ = [
     "get_raw_settings",
     "get_session",
     "get_setting",
+    "increment_client_voice_seconds",
     "init_db",
     "invalidate_client_origins_cache",
     "link_call_lead",

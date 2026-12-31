@@ -26,6 +26,7 @@ from app.agent.niches import DEFAULT_LANGUAGE, DEFAULT_NICHE_ID, resolve_busines
 from app.config import get_settings
 
 DEFAULT_WEBHOOK_TIMEOUT_SEC = 8.0
+CLIENT_WEBHOOK_TIMEOUT_SEC = 6.0
 DEFAULT_WEBHOOK_RETRIES = 1
 _RETRY_BACKOFF_SEC = 0.35
 _RESPONSE_SNIPPET_LIMIT = 500
@@ -89,18 +90,28 @@ def _truncate(value: str | None, limit: int = _RESPONSE_SNIPPET_LIMIT) -> str:
     return str(value).strip()[:limit]
 
 
+def _resolve_client_webhook_target(client_id: str | None) -> tuple[dict[str, Any] | None, str]:
+    """Return ``(client_row, webhook_url)`` when a client has its own webhook URL."""
+    norm_client_id = (client_id or "").strip().lower()
+    if not norm_client_id:
+        return None, ""
+    try:
+        client = db.get_client(norm_client_id)
+    except Exception:
+        client = None
+    if not client:
+        return None, ""
+    client_url = (client.get("webhook_url") or "").strip()
+    if not client_url:
+        return None, ""
+    return client, client_url
+
+
 def resolve_webhook_config(*, client_id: str | None = None) -> tuple[str, str]:
     """Return ``(webhook_url, webhook_secret)`` from client override, DB settings, or ``.env``."""
-    norm_client_id = (client_id or "").strip().lower()
-    if norm_client_id:
-        try:
-            client = db.get_client(norm_client_id)
-        except Exception:
-            client = None
-        if client:
-            client_url = (client.get("webhook_url") or "").strip()
-            if client_url:
-                return client_url, ""
+    _client, client_url = _resolve_client_webhook_target(client_id)
+    if client_url:
+        return client_url, ""
 
     env_settings = get_settings()
     try:
@@ -124,6 +135,91 @@ def resolve_webhook_url(*, client_id: str | None = None) -> str:
 def compute_signature(body_bytes: bytes, secret: str) -> str:
     """Compute HMAC-SHA256 hex digest for ``body_bytes`` using ``secret``."""
     return hmac.new(secret.encode("utf-8"), body_bytes, hashlib.sha256).hexdigest()
+
+
+def _format_source_label(source: str) -> str:
+    s = (source or "voice").strip().lower()
+    if s == "website_widget_chat":
+        return "Website Chat"
+    if s == "website_widget":
+        return "Website Voice"
+    if s == "voice":
+        return "Voice Call"
+    if s == "text":
+        return "Text Chat"
+    return s.replace("_", " ").title() or "AI Receptionist"
+
+
+def build_whatsapp_lead_text(
+    *,
+    business_name: str,
+    name: str,
+    phone: str,
+    inquiry: str,
+    source: str,
+    is_test: bool = False,
+) -> str:
+    """Return a crisp, ready-to-send 4-line WhatsApp summary for a lead."""
+    header = f"Test Lead — {business_name}" if is_test else f"New Lead — {business_name}"
+    display_name = (name or "").strip() or "Not shared"
+    display_phone = (phone or "").strip() or "Not shared"
+    display_inquiry = (inquiry or "").strip() or "General inquiry"
+    display_source = _format_source_label(source)
+    return "\n".join(
+        [
+            header,
+            f"Name: {display_name} | Phone: {display_phone}",
+            f"Inquiry: {display_inquiry}",
+            f"Source: {display_source}",
+        ]
+    )
+
+
+def build_client_webhook_payload(
+    lead: dict[str, Any],
+    *,
+    client_slug: str,
+    business_name: str,
+    event: str = "lead.created",
+    timestamp: str | None = None,
+) -> dict[str, Any]:
+    """Build the Phase 2A per-client lead webhook payload."""
+    lead_id = str(lead.get("id") or lead.get("lead_id") or "").strip()
+    name = str(lead.get("name") or "").strip()
+    phone = str(lead.get("phone") or "").strip()
+    requirement = str(lead.get("requirement") or lead.get("inquiry") or "").strip()
+    preferred_slot = str(lead.get("preferred_slot") or "").strip()
+    if requirement and preferred_slot:
+        inquiry = f"{requirement} ({preferred_slot})"
+    else:
+        inquiry = requirement or preferred_slot
+    source = str(lead.get("source") or "voice").strip() or "voice"
+    created_at = str(lead.get("created_at") or "").strip() or db.utc_now_iso()
+    ts = timestamp or db.utc_now_iso()
+    resolved_business = (business_name or "").strip() or str(lead.get("business_name") or "").strip()
+    whatsapp_text = build_whatsapp_lead_text(
+        business_name=resolved_business or client_slug,
+        name=name,
+        phone=phone,
+        inquiry=inquiry,
+        source=source,
+        is_test=(event == "lead.test"),
+    )
+    return {
+        "event": event,
+        "timestamp": ts,
+        "client_slug": client_slug,
+        "business_name": resolved_business,
+        "lead": {
+            "id": lead_id,
+            "name": name,
+            "phone": phone,
+            "inquiry": inquiry,
+            "source": source,
+            "created_at": created_at,
+        },
+        "whatsapp_text": whatsapp_text,
+    }
 
 
 def build_lead_webhook_payload(
@@ -304,11 +400,16 @@ async def _post_json_with_retry(
 async def deliver_lead_webhook(
     lead: dict[str, Any],
     *,
-    timeout: float = DEFAULT_WEBHOOK_TIMEOUT_SEC,
+    timeout: float | None = None,
     retries: int = DEFAULT_WEBHOOK_RETRIES,
     request_origin: str | None = None,
 ) -> dict[str, Any]:
     """Deliver a persisted lead record to the configured CRM webhook and update DB.
+
+    When ``lead["client_id"]`` references a client with its own non-empty
+    ``webhook_url``, sends the Phase 2A ``lead.created`` payload (including
+    ``whatsapp_text``) with a 6-second timeout and 1 retry on 5xx/network error.
+    Otherwise falls back to the legacy global CRM webhook payload and settings.
 
     ``request_origin`` (e.g. ``https://app.example.com``) lets the SSRF guard
     recognise the sanctioned internal test receiver when the configured URL
@@ -316,23 +417,36 @@ async def deliver_lead_webhook(
     """
     lead_id = str(lead.get("id") or "")
     client_id = (lead.get("client_id") or "").strip().lower() or None
-    payload = build_lead_webhook_payload(
-        lead_id=lead_id,
-        call_id=lead.get("call_id"),
-        niche=str(lead.get("niche") or DEFAULT_NICHE_ID),
-        business_name=lead.get("business_name"),
-        language=str(lead.get("language") or DEFAULT_LANGUAGE),
-        name=str(lead.get("name") or ""),
-        phone=str(lead.get("phone") or ""),
-        requirement=str(lead.get("requirement") or ""),
-        preferred_slot=str(lead.get("preferred_slot") or ""),
-        notes=str(lead.get("notes") or ""),
-        created_at=lead.get("created_at"),
-        source="ai_voice_agent",
-        client_id=client_id,
-    )
+    client_row, client_url = _resolve_client_webhook_target(client_id)
 
-    url, secret = resolve_webhook_config(client_id=client_id)
+    if client_row is not None and client_url:
+        url, secret = client_url, ""
+        effective_timeout = CLIENT_WEBHOOK_TIMEOUT_SEC if timeout is None else timeout
+        payload = build_client_webhook_payload(
+            lead,
+            client_slug=client_row["slug"],
+            business_name=str(client_row.get("business_name") or lead.get("business_name") or ""),
+            event="lead.created",
+        )
+    else:
+        url, secret = resolve_webhook_config(client_id=None)
+        effective_timeout = DEFAULT_WEBHOOK_TIMEOUT_SEC if timeout is None else timeout
+        payload = build_lead_webhook_payload(
+            lead_id=lead_id,
+            call_id=lead.get("call_id"),
+            niche=str(lead.get("niche") or DEFAULT_NICHE_ID),
+            business_name=lead.get("business_name"),
+            language=str(lead.get("language") or DEFAULT_LANGUAGE),
+            name=str(lead.get("name") or ""),
+            phone=str(lead.get("phone") or ""),
+            requirement=str(lead.get("requirement") or ""),
+            preferred_slot=str(lead.get("preferred_slot") or ""),
+            notes=str(lead.get("notes") or ""),
+            created_at=lead.get("created_at"),
+            source="ai_voice_agent",
+            client_id=client_id,
+        )
+
     if not url:
         if lead_id:
             try:
@@ -344,7 +458,10 @@ async def deliver_lead_webhook(
                 )
             except Exception:
                 logger.exception("Failed updating lead webhook_status=not_configured for {}", lead_id)
-        logger.warning("CRM webhook URL not configured — lead saved locally only: {}", lead_id or payload["name"])
+        logger.warning(
+            "CRM webhook URL not configured — lead saved locally only: {}",
+            lead_id or lead.get("name") or payload.get("lead", {}).get("name", ""),
+        )
         return {
             "sent": False,
             "webhook_status": "not_configured",
@@ -402,7 +519,7 @@ async def deliver_lead_webhook(
                 url,
                 payload,
                 secret=secret,
-                timeout=timeout,
+                timeout=effective_timeout,
                 retries=retries,
             )
     except Exception as exc:
@@ -494,6 +611,70 @@ def schedule_lead_webhook(
     _BACKGROUND_TASKS.add(task)
     task.add_done_callback(_BACKGROUND_TASKS.discard)
     return "pending", task
+
+
+async def send_client_test_webhook(
+    client: dict[str, Any],
+    *,
+    timeout: float = CLIENT_WEBHOOK_TIMEOUT_SEC,
+    retries: int = DEFAULT_WEBHOOK_RETRIES,
+    request_origin: str | None = None,
+) -> dict[str, Any]:
+    """Send a sample ``event: "lead.test"`` payload to a client's ``webhook_url``."""
+    url = (client.get("webhook_url") or "").strip()
+    if not url:
+        return {
+            "ok": False,
+            "status_code": None,
+            "detail": "No webhook_url configured for this client.",
+        }
+
+    url_ok, url_reason = security.validate_outbound_webhook_url(url, request_origin=request_origin)
+    if not url_ok:
+        return {
+            "ok": False,
+            "status_code": None,
+            "detail": f"Blocked by SSRF guard: {url_reason}",
+        }
+
+    sample_lead = {
+        "id": f"test-lead-{uuid.uuid4().hex[:8]}",
+        "name": "Rahul Sharma",
+        "phone": "9876543210",
+        "requirement": "Consultation (Test Webhook)",
+        "preferred_slot": "Tomorrow 5:00 PM",
+        "source": "website_widget_chat",
+        "created_at": db.utc_now_iso(),
+    }
+    payload = build_client_webhook_payload(
+        sample_lead,
+        client_slug=str(client["slug"]),
+        business_name=str(client.get("business_name") or client["slug"]),
+        event="lead.test",
+    )
+
+    internal_result = _deliver_internal_receiver(payload, secret="", url=url)
+    if internal_result is not None:
+        result = internal_result
+    else:
+        result = await _post_json_with_retry(
+            url,
+            payload,
+            secret="",
+            timeout=timeout,
+            retries=retries,
+        )
+
+    ok = bool(result["sent"])
+    if ok:
+        detail = _truncate(result.get("response")) or "Test webhook delivered successfully."
+    else:
+        detail = _truncate(result.get("error") or result.get("response")) or "Webhook delivery failed."
+    return {
+        "ok": ok,
+        "status_code": result.get("status_code"),
+        "detail": detail,
+    }
 
 
 async def send_test_webhook(
@@ -628,7 +809,10 @@ async def push_lead(
 
 
 __all__ = [
+    "CLIENT_WEBHOOK_TIMEOUT_SEC",
+    "build_client_webhook_payload",
     "build_lead_webhook_payload",
+    "build_whatsapp_lead_text",
     "compute_signature",
     "deliver_lead_webhook",
     "format_lead",
@@ -637,5 +821,6 @@ __all__ = [
     "resolve_webhook_config",
     "resolve_webhook_url",
     "schedule_lead_webhook",
+    "send_client_test_webhook",
     "send_test_webhook",
 ]

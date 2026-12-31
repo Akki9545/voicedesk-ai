@@ -1,0 +1,35 @@
+# VCS & agent/editor metadata
+.git
+.gitignore
+.claude
+.vscode
+.idea
+*.swp
+.DS_Store
+Thumbs.db
+
+# Python virtualenvs & caches
+.venv
+venv
+.env.venv
+__pycache__
+**/__pycache__
+*.pyc
+*.pyo
+*.pyd
+
+# Tests & local artifacts
+tests
+.pytest_cache
+test_ws_voice.py
+
+# Secrets & local runtime data / logs
+.env
+.env.*
+data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.log
+server.log
