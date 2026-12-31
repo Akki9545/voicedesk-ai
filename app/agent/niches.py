@@ -32,6 +32,12 @@ _LANGUAGE_LOOKUP: dict[str, str] = {
     code.lower(): code for code in SUPPORTED_LANGUAGES
 }
 
+# Accepted external aliases for canonical niche ids (e.g. embed snippets using
+# ``data-niche="dental_clinic"`` map cleanly to the ``dental`` profile).
+_NICHE_ALIASES: dict[str, str] = {
+    "dental_clinic": "dental",
+}
+
 NICHES: dict[str, dict[str, Any]] = {
     "skin_hair": {
         "id": "skin_hair",
@@ -286,6 +292,7 @@ def get_niche(niche_id: str | None = None) -> dict[str, Any]:
     Raises ``ValueError`` when a non-empty unknown niche id is provided.
     """
     key = (niche_id or "").strip().lower() or DEFAULT_NICHE_ID
+    key = _NICHE_ALIASES.get(key, key)
     niche = NICHES.get(key)
     if niche is None:
         valid = ", ".join(NICHES.keys())

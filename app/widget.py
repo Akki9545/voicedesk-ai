@@ -45,16 +45,26 @@ def widget_allowed_origins() -> set[str]:
     return get_settings().widget_allowed_origin_set()
 
 
-def origin_is_allowed(origin: str | None, origins: set[str] | None = None) -> bool:
-    """True when ``origin`` is exactly one of the allowed widget origins."""
-    if not origin:
-        return False
-    allowed = widget_allowed_origins() if origins is None else origins
-    return origin.rstrip("/") in {o.rstrip("/") for o in allowed}
-
-
 def normalize_origin(raw: str | None) -> str:
     return (raw or "").strip().rstrip("/")
+
+
+def origin_in_set(origin: str | None, origins: set[str]) -> bool:
+    """Case-insensitive exact origin membership check (never treats ``*`` as match)."""
+    norm = normalize_origin(origin).lower()
+    if not norm or norm == "*":
+        return False
+    return norm in {
+        clean
+        for o in origins
+        if (clean := normalize_origin(o).lower()) and clean != "*"
+    }
+
+
+def origin_is_allowed(origin: str | None, origins: set[str] | None = None) -> bool:
+    """True when ``origin`` is exactly one of the allowed widget origins."""
+    allowed = widget_allowed_origins() if origins is None else origins
+    return origin_in_set(origin, allowed)
 
 
 # Hosts that must NEVER be injected into the public embed script: a customer
@@ -128,6 +138,35 @@ def widget_public_root(request_headers: Any) -> str:
     return f"{scheme}://{host}"
 
 
+def request_self_origins(headers: Any, *, url_scheme: str = "http") -> set[str]:
+    """HTTP(S) origins identifying *this* deployment for same-origin iframe calls.
+
+    Honors ``X-Forwarded-Proto``, ``X-Forwarded-Host`` (first entry), ``Host``,
+    and ``PUBLIC_BASE_URL`` when set. Always emits ``http://`` or ``https://``
+    (never ``ws://``/``wss://``), because browsers send HTTP(S) schemes in
+    ``Origin`` headers even for WebSocket handshakes (RFC 6455).
+    """
+    out: set[str] = set()
+    forwarded_proto = (headers.get("x-forwarded-proto") or "").strip().lower()
+    is_secure = forwarded_proto == "https" or (url_scheme or "").lower() in {"https", "wss"}
+    http_scheme = "https" if is_secure else "http"
+
+    fwd_host = (headers.get("x-forwarded-host") or "").strip()
+    if fwd_host:
+        first_fwd = fwd_host.split(",")[0].strip().rstrip("/")
+        if first_fwd:
+            out.add(f"{http_scheme}://{first_fwd}".lower())
+
+    host = (headers.get("host") or "").strip().rstrip("/")
+    if host:
+        out.add(f"{http_scheme}://{host}".lower())
+
+    pub = normalize_origin(get_settings().public_base_url)
+    if pub:
+        out.add(pub.lower())
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Client IP (shared with main._client_ip behaviour)
 # ---------------------------------------------------------------------------
@@ -160,18 +199,20 @@ def validate_widget_token(
     *,
     client_ip: str,
     ws_origin: str | None = None,
+    is_self_origin: bool = False,
 ) -> tuple[bool, str]:
     """Verify + atomically consume one widget token.
 
     Combines :func:`security.widget_validate_token` (signature / IP / TTL /
-    single-use) with :func:`token_origin_binding_ok` (embedding-site binding
-    when the socket opened from an allowed embedding origin).
+    single-use) with :func:`_token_origin_binding_check` (embedding-site
+    binding when the socket opened from an allowed embedding origin rather than
+    our own ``/widget-frame`` document).
     """
     ok, reason = security.widget_validate_token(token, client_ip=client_ip)
     if not ok:
         return False, reason
     tok_origin = security.widget_token_origin(token)
-    return _token_origin_binding_check(tok_origin, ws_origin)
+    return _token_origin_binding_check(tok_origin, ws_origin, is_self_origin=is_self_origin)
 
 
 def widget_token_response_payload(
@@ -241,40 +282,60 @@ def build_embed_snippet(server_origin: str, *, niche: str = "skin_hair", accent:
 # Websocket handshake helpers
 # ---------------------------------------------------------------------------
 def ws_server_origin(websocket: WebSocket) -> str:
-    host = (websocket.headers.get("host") or "").strip().rstrip("/")
+    """Effective HTTP(S) origin of this server for WebSocket ``Origin`` checks.
+
+    Per RFC 6455, browsers always send ``http://`` or ``https://`` (never
+    ``ws://``/``wss://``) in the WebSocket handshake ``Origin`` header.
+    """
+    fwd_host = (websocket.headers.get("x-forwarded-host") or "").strip()
+    if fwd_host:
+        host = fwd_host.split(",")[0].strip().rstrip("/")
+    else:
+        host = (websocket.headers.get("host") or "").strip().rstrip("/")
     forwarded_proto = (websocket.headers.get("x-forwarded-proto") or "").strip().lower()
-    scheme = "wss" if (forwarded_proto == "https" or websocket.url.scheme == "https") else "ws"
+    is_secure = forwarded_proto == "https" or websocket.url.scheme in {"https", "wss"}
+    scheme = "https" if is_secure else "http"
     return f"{scheme}://{host}"
 
 
 def widget_ws_origin_ok(websocket: WebSocket) -> tuple[bool, str]:
-    """Validate the WS ``Origin`` for /ws/widget-voice.
+    """Validate the WS ``Origin`` (and optional ``parent_origin``) for /ws/widget-voice.
 
     A legitimate handshake comes from either:
-      * our own ``/widget-frame`` document (``origin == server ws origin``), or
+      * our own ``/widget-frame`` document (``origin`` in
+        :func:`request_self_origins`), or
       * a site listed in ``WIDGET_ALLOWED_ORIGINS`` (frameless design where the
         host page itself opens the socket).
 
-    The *embedding* site's origin is additionally bound into the single-use
-    token (see :func:`validate_widget_token`), so a leaked token is useless
-    from a different IP and expires within 60s.
+    When the client explicitly passes ``parent_origin`` / ``origin`` in the
+    query string, it must match ``WIDGET_ALLOWED_ORIGINS``.
     """
+    allowed = widget_allowed_origins()
+    parent_origin = normalize_origin(
+        websocket.query_params.get("parent_origin")
+        or websocket.query_params.get("origin")
+    )
+    if parent_origin and not origin_is_allowed(parent_origin, allowed):
+        return False, "parent origin not allowed"
+
     origin = normalize_origin(websocket.headers.get("origin"))
-    allowed = {o.rstrip("/") for o in widget_allowed_origins()}
-    if origin in allowed:
-        return True, ""
-    if origin:
-        server_ws = ws_server_origin(websocket).rstrip("/")
-        if origin == server_ws:
-            return True, ""
     if not origin:
         # Non-browser clients (server-to-server / test clients) carry no
         # Origin header; the token's IP + single-use binding still applies.
         return True, ""
+    if origin_is_allowed(origin, allowed):
+        return True, ""
+    if origin_in_set(origin, request_self_origins(websocket.headers, url_scheme=websocket.url.scheme)):
+        return True, ""
     return False, "disallowed origin"
 
 
-def _token_origin_binding_check(token_origin: str | None, ws_origin: str | None) -> tuple[bool, str]:
+def _token_origin_binding_check(
+    token_origin: str | None,
+    ws_origin: str | None,
+    *,
+    is_self_origin: bool = False,
+) -> tuple[bool, str]:
     """Enforce the token's origin binding *only* when the WS came from an
     allowed embedding origin (frameless design). For same-origin frame
     handshakes the binding is implicit (the frame is only frameable by
@@ -282,16 +343,16 @@ def _token_origin_binding_check(token_origin: str | None, ws_origin: str | None)
     origin), so comparing ``token_origin`` to *our* origin would wrongly
     reject legitimate calls.
     """
-    if not token_origin:
+    if is_self_origin or not token_origin:
         return True, ""
     ws_origin = normalize_origin(ws_origin)
     if not ws_origin:
         return True, ""
-    allowed = {o.rstrip("/") for o in widget_allowed_origins()}
-    if ws_origin in allowed:
+    allowed = widget_allowed_origins()
+    if origin_is_allowed(ws_origin, allowed):
         # Frameless: the socket opened by the embedding page must match the
         # origin the token was issued for.
-        if normalize_origin(token_origin) != ws_origin:
+        if normalize_origin(token_origin).lower() != ws_origin.lower():
             return False, "token origin mismatch"
         return True, ""
     # Frame handshake from our own /widget-frame host — binding already
@@ -321,7 +382,9 @@ __all__ = [
     "client_ip_from_headers",
     "issue_widget_token",
     "normalize_origin",
+    "origin_in_set",
     "origin_is_allowed",
+    "request_self_origins",
     "validate_widget_token",
     "widget_allowed_origins",
     "widget_public_root",

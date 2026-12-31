@@ -178,12 +178,12 @@
 
       <div class="status-line">
         <span id="statusText">Tap Start to talk to our AI</span>
-        <small id="statusHint">Free 90-second AI voice call — ask anything, book anything.</small>
+        <small id="statusHint">Free __WIDGET_MAX_SECONDS__-second AI voice call — ask anything, book anything.</small>
       </div>
 
       <span class="timer-pill hidden" id="timerPill">
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
-        <span id="timerText">01:30</span>
+        <span id="timerText">__WIDGET_MAX_TIMER__</span>
       </span>
 
       <div class="call-actions">
@@ -201,7 +201,7 @@
 
   <footer class="wf-footer">
     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-    <span>Powered by VoiceDesk AI &middot; secure 90-second AI line</span>
+    <span id="footerText">Powered by VoiceDesk AI &middot; secure __WIDGET_MAX_SECONDS__-second AI line</span>
   </footer>
 
   <script>
@@ -212,6 +212,17 @@
     const NICHE = (qs.get('niche') || '').trim();
     const BUSINESS = (qs.get('business') || '').trim();
     const DEFAULT_LANG = (qs.get('language') || qs.get('lang') || 'hi-IN').trim();
+    const PARENT_ORIGIN = (() => {
+      const explicit = (qs.get('parent_origin') || qs.get('origin') || '').trim().replace(/\/+$/, '');
+      if (explicit) return explicit;
+      try {
+        if (document.referrer) {
+          const refOrigin = new URL(document.referrer).origin;
+          if (refOrigin && refOrigin !== 'null' && refOrigin !== location.origin) return refOrigin;
+        }
+      } catch (_) {}
+      return '';
+    })();
 
     // ---------- DOM ----------
     const $ = id => document.getElementById(id);
@@ -223,23 +234,79 @@
       timerPill: $('timerPill'), timerText: $('timerText'),
       start: $('startCallBtn'), end: $('endCallBtn'),
       banner: $('banner'), caps: $('captions'), capEmpty: $('capEmpty'),
+      footer: $('footerText'),
     };
 
     const LANG_LABEL = { 'hi-IN': 'हिंदी', 'mr-IN': 'मराठी', 'en-IN': 'English' };
+    const INITIAL_MAX_SECONDS = Number('__WIDGET_MAX_SECONDS__') || 90;
 
     let config = {
-      enabled: false, max_seconds: 90, wrap_up_seconds: 78, max_concurrent: 3,
-      token_ttl_seconds: 60, turnstile_required: false, turnstile_site_key: '',
+      enabled: false,
+      max_seconds: INITIAL_MAX_SECONDS,
+      wrap_up_seconds: Math.max(5, INITIAL_MAX_SECONDS - 12),
+      max_concurrent: 3,
+      token_ttl_seconds: 60,
+      turnstile_required: false,
+      turnstile_site_key: '',
       business: BUSINESS,
     };
     let turnstileToken = null;
     let turnstileWidget = null;
+
+    function formatDuration(sec) {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    }
+
+    function applyMaxSeconds(rawSec) {
+      const sec = Math.max(1, Math.floor(Number(rawSec) || config.max_seconds || 90));
+      config.max_seconds = sec;
+      if (el.footer) {
+        el.footer.textContent = `Powered by VoiceDesk AI · secure ${sec}-second AI line`;
+      }
+      if (!timerInterval && el.timerText) {
+        el.timerText.textContent = formatDuration(sec);
+      }
+      if (el.stage && el.stage.dataset.state === 'idle' && el.hint) {
+        el.hint.textContent = `Free ${sec}-second AI voice call — ask anything, book anything.`;
+      }
+    }
+
+    function extractErrorMessage(body, status, fallback) {
+      if (body && typeof body === 'object') {
+        if (typeof body.detail === 'string' && body.detail.trim()) {
+          return body.detail.trim();
+        }
+        if (Array.isArray(body.detail) && body.detail.length > 0) {
+          const parts = body.detail.map((item) => {
+            if (typeof item === 'string') return item.trim();
+            if (item && typeof item === 'object') {
+              const loc = Array.isArray(item.loc)
+                ? item.loc.filter((p) => p !== 'body').join('.')
+                : '';
+              const msg = item.msg || JSON.stringify(item);
+              return loc ? `${loc}: ${msg}` : String(msg);
+            }
+            return String(item);
+          }).filter(Boolean);
+          if (parts.length > 0) return parts.join('; ');
+        }
+        if (typeof body.error === 'string' && body.error.trim()) {
+          return body.error.trim();
+        }
+        if (typeof body.message === 'string' && body.message.trim()) {
+          return body.message.trim();
+        }
+      }
+      return fallback || `Request failed (HTTP ${status})`;
+    }
 
     // ---------- Header ----------
     function applyHeader() {
       const name = config.business || 'AI Receptionist';
       el.title.textContent = name;
       el.avatar.textContent = name.trim().split(/\s+/).slice(0, 2).map(p => p[0]).join('').toUpperCase() || 'AI';
+      applyMaxSeconds(config.max_seconds);
     }
 
     // ---------- Public config ----------
@@ -249,6 +316,7 @@
         if (!r.ok) throw new Error(String(r.status));
         const c = await r.json();
         Object.assign(config, c);
+        applyMaxSeconds(config.max_seconds);
         if (config.turnstile_required && config.turnstile_site_key) {
           el.tsWrap.classList.remove('hidden');
           renderTurnstile();
@@ -257,6 +325,15 @@
         showBanner('err', 'Could not reach the AI service. Please try again later.');
         disableStart();
       }
+    }
+
+    function resetTurnstile() {
+      turnstileToken = null;
+      try {
+        if (window.turnstile && turnstileWidget !== null) {
+          window.turnstile.reset(turnstileWidget);
+        }
+      } catch (_) {}
     }
 
     function renderTurnstile() {
@@ -272,6 +349,8 @@
           turnstileWidget = window.turnstile.render(d, {
             sitekey: config.turnstile_site_key,
             callback: (token) => { turnstileToken = token; },
+            'expired-callback': () => { turnstileToken = null; },
+            'error-callback': () => { turnstileToken = null; },
           });
         }
       };
@@ -304,6 +383,11 @@
       el.mic.disabled = true;
       el.lang.disabled = true;
     }
+    function enableStart() {
+      el.start.disabled = !config.enabled;
+      el.mic.disabled = !config.enabled;
+      el.lang.disabled = false;
+    }
 
     function appendCaption(role, text) {
       const cleaned = String(text || '').trim();
@@ -334,10 +418,11 @@
     function updateTimer() {
       const elapsed = Math.floor((Date.now() - callStartMs) / 1000);
       const remaining = Math.max(0, config.max_seconds - elapsed);
-      el.timerText.textContent = `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}`;
-      if (!wrapShown && remaining <= Math.max(0, config.max_seconds - config.wrap_up_seconds) + 0 || remaining <= 12) {
-        // highlight the last stretch (matches server wrap-up at max_seconds - 12)
-        if (remaining <= 12 && !wrapShown) { el.timerPill.classList.add('warn'); wrapShown = true; }
+      el.timerText.textContent = formatDuration(remaining);
+      const warnWindow = Math.max(1, config.max_seconds - config.wrap_up_seconds);
+      if (!wrapShown && remaining <= warnWindow) {
+        el.timerPill.classList.add('warn');
+        wrapShown = true;
       }
     }
     function stopTimer() { clearInterval(timerInterval); timerInterval = null; }
@@ -446,9 +531,7 @@
 
       // 2) Optional Turnstile token.
       if (config.turnstile_required && !turnstileToken) {
-        try {
-          if (turnstileWidget) await turnstileWidget.reset();
-        } catch (_) {}
+        resetTurnstile();
         showBanner('info', 'Verifying you are human — please complete the quick check…');
         // Wait (bounded) for the Turnstile callback to supply a token.
         const t0 = Date.now();
@@ -456,60 +539,105 @@
         if (!turnstileToken) {
           stopAudio();
           isStarting = false;
+          enableStart();
           setStage('idle', 'Verification needed', 'Complete the human check, then tap Start Call again.');
           return;
         }
       }
 
       // 3) Fetch a single-use call token from the server.
+      const failStart = (statusLabel, hintLabel, bannerMsg, shouldResetTurnstile) => {
+        stopAudio();
+        isStarting = false;
+        if (shouldResetTurnstile && config.turnstile_required) resetTurnstile();
+        enableStart();
+        setStage('idle', statusLabel, hintLabel);
+        showBanner('err', bannerMsg);
+      };
+      const tokenPayload = {
+        turnstile_token: turnstileToken || null,
+        language: el.lang.value,
+      };
+      if (NICHE) tokenPayload.niche = NICHE;
+      if (PARENT_ORIGIN) tokenPayload.parent_origin = PARENT_ORIGIN;
+
       let tokenResp;
       try {
         const r = await fetch('/api/widget/token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'omit',
-          body: JSON.stringify({
-            turnstile_token: turnstileToken,
-            niche: NICHE || undefined,
-            language: el.lang.value,
-          }),
+          body: JSON.stringify(tokenPayload),
         });
         tokenResp = await r.json().catch(() => ({}));
         if (r.status === 429) {
-          stopAudio(); isStarting = false;
-          setStage('idle', 'Daily limit reached', 'Please try again tomorrow.');
-          showBanner('err', tokenResp.error || 'You have reached the daily AI call limit for this website. Please try again tomorrow.');
+          failStart(
+            'Daily limit reached',
+            'Please try again later.',
+            extractErrorMessage(tokenResp, r.status, 'You have reached the AI call limit for this website. Please try again later.'),
+            true,
+          );
           return;
         }
         if (r.status === 503) {
-          stopAudio(); isStarting = false;
-          setStage('idle', 'All lines busy', 'Please try again in a minute.');
-          showBanner('err', tokenResp.error || 'All AI lines are busy right now — please try again in a minute.');
+          failStart(
+            'All lines busy',
+            'Please try again in a minute.',
+            extractErrorMessage(tokenResp, r.status, 'All AI lines are busy right now — please try again in a minute.'),
+            true,
+          );
+          return;
+        }
+        if (r.status === 403) {
+          failStart(
+            'Not authorized',
+            'This website is not permitted to start calls.',
+            extractErrorMessage(tokenResp, r.status, 'This website is not authorized to start AI calls.'),
+            false,
+          );
+          return;
+        }
+        if (r.status === 422) {
+          failStart(
+            'Invalid request',
+            'Please refresh the widget and try again.',
+            extractErrorMessage(tokenResp, r.status, 'Could not validate the call request.'),
+            true,
+          );
           return;
         }
         if (r.status === 400) {
-          stopAudio(); isStarting = false;
-          setStage('idle', 'Check failed', 'Please complete the human check and try again.');
-          showBanner('err', tokenResp.error || 'Human verification failed. Please try again.');
+          failStart(
+            'Check failed',
+            'Please complete the human check and try again.',
+            extractErrorMessage(tokenResp, r.status, 'Human verification failed. Please try again.'),
+            true,
+          );
           return;
         }
         if (r.status !== 200 || !tokenResp.token) {
-          stopAudio(); isStarting = false;
-          setStage('idle', 'Could not connect', 'Please try again in a moment.');
-          showBanner('err', tokenResp.error || 'Could not start the AI call. Please try again.');
+          failStart(
+            'Could not connect',
+            'Please try again in a moment.',
+            extractErrorMessage(tokenResp, r.status, 'Could not start the AI call. Please try again.'),
+            true,
+          );
           return;
         }
       } catch (_) {
-        stopAudio(); isStarting = false;
-        setStage('idle', 'Connection error', 'Please check your connection and try again.');
-        showBanner('err', 'Network error reaching the AI service. Please try again.');
+        failStart(
+          'Connection error',
+          'Please check your connection and try again.',
+          'Network error reaching the AI service. Please try again.',
+          false,
+        );
         return;
       }
 
-      config.max_seconds = Number(tokenResp.max_seconds) || config.max_seconds;
       if (Number.isFinite(Number(tokenResp.wrap_up_seconds)) && Number(tokenResp.wrap_up_seconds) > 0) {
         config.wrap_up_seconds = Number(tokenResp.wrap_up_seconds);
       }
+      applyMaxSeconds(Number(tokenResp.max_seconds) || config.max_seconds);
 
       // 4) Open the dedicated public voice websocket with the single-use token.
       source = audioCtx.createMediaStreamSource(stream);
@@ -535,11 +663,13 @@
         const u = new URL(wsUrl);
         if (!u.searchParams.get('language')) u.searchParams.set('language', el.lang.value);
         if (NICHE && !u.searchParams.get('niche')) u.searchParams.set('niche', NICHE);
+        if (PARENT_ORIGIN && !u.searchParams.get('parent_origin')) u.searchParams.set('parent_origin', PARENT_ORIGIN);
         wsUrl = u.toString();
       } else {
         const proto = location.protocol === 'https:' ? 'wss' : 'ws';
         wsUrl = `${proto}://${location.host}/ws/widget-voice?token=${encodeURIComponent(tokenResp.token)}`
-          + `&language=${encodeURIComponent(el.lang.value)}${NICHE ? `&niche=${encodeURIComponent(NICHE)}` : ''}`;
+          + `&language=${encodeURIComponent(el.lang.value)}${NICHE ? `&niche=${encodeURIComponent(NICHE)}` : ''}`
+          + `${PARENT_ORIGIN ? `&parent_origin=${encodeURIComponent(PARENT_ORIGIN)}` : ''}`;
       }
 
       const socket = new WebSocket(wsUrl);

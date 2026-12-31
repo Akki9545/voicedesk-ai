@@ -73,6 +73,9 @@
   if (cfg.niche) frameParams.set('niche', cfg.niche);
   if (cfg.business) frameParams.set('business', cfg.business);
   if (cfg.language) frameParams.set('language', cfg.language);
+  if (location.origin && location.origin !== 'null') {
+    frameParams.set('parent_origin', location.origin);
+  }
   const frameQuery = frameParams.toString();
   const frameSrc = root + '/widget-frame' + (frameQuery ? `?${frameQuery}` : '');
 

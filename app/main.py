@@ -44,7 +44,7 @@ from typing import Any, AsyncIterator, Literal
 import pipecat
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
@@ -1064,19 +1064,35 @@ async def ws_voice(websocket: WebSocket) -> None:
 # ---------------------------------------------------------------------------
 # Public Website AI Voice Widget
 # ---------------------------------------------------------------------------
+def _widget_error(status_code: int, message: str) -> JSONResponse:
+    """Return a consistent JSON error containing both ``error`` and ``detail``."""
+    return JSONResponse(
+        status_code=status_code,
+        content={"ok": False, "error": message, "detail": message},
+    )
+
+
 @app.get("/widget-frame", response_model=None, include_in_schema=False)
-async def widget_frame() -> FileResponse:
+async def widget_frame() -> HTMLResponse:
     """Serve the iframe UI for the public embedded widget.
 
     Public (no admin session). Builds ``Content-Security-Policy`` with
     unquoted ``frame-ancestors 'self' <origins>`` straight from
     ``os.getenv("WIDGET_ALLOWED_ORIGINS")`` so the document may only be framed
     by allowed origins — while ``X-Frame-Options: DENY`` stays on ``/``,
-    ``/login``, and all admin pages.
+    ``/login``, and all admin pages. Injects the configured
+    ``WIDGET_MAX_SECONDS`` duration so initial HTML never shows stale limits.
     """
     csp = _widget_frame_csp(_widget_frame_allowed_origins())
-    return FileResponse(
-        _STATIC_DIR / "widget-frame.html",
+    max_seconds = min(int(get_settings().widget_max_seconds or 90), 90)
+    timer_text = f"{max_seconds // 60:02d}:{max_seconds % 60:02d}"
+    html = (_STATIC_DIR / "widget-frame.html").read_text(encoding="utf-8")
+    html = (
+        html.replace("__WIDGET_MAX_SECONDS__", str(max_seconds))
+        .replace("__WIDGET_MAX_TIMER__", timer_text)
+    )
+    return HTMLResponse(
+        content=html,
         headers={"Content-Security-Policy": csp},
     )
 
@@ -1114,9 +1130,12 @@ async def widget_js(request: Request) -> Response:
 class WidgetTokenRequest(BaseModel):
     """Strict request schema for the public widget token endpoint."""
 
-    turnstile_token: str | None = Field(default=None, max_length=512)
+    # Cloudflare Turnstile response tokens can be up to 2048 chars; allow headroom.
+    turnstile_token: str | None = Field(default=None, max_length=4096)
     niche: str | None = Field(default=None, max_length=64)
     language: str | None = Field(default=None, max_length=16)
+    parent_origin: str | None = Field(default=None, max_length=512)
+    origin: str | None = Field(default=None, max_length=512)
 
 
 @app.post("/api/widget/token", include_in_schema=False)
@@ -1125,7 +1144,11 @@ async def api_widget_token(req: WidgetTokenRequest, request: Request) -> JSONRes
 
     Public on purpose (the embedding site has no admin session) but gated by:
 
-      1. strict ``Origin`` match against ``WIDGET_ALLOWED_ORIGINS`` (never ``*``);
+      1. strict ``Origin`` check: either an entry in ``WIDGET_ALLOWED_ORIGINS``
+         (never ``*``) OR this server's own origin (same-origin ``/widget-frame``
+         iframe, whose ``CSP frame-ancestors`` restricts framing to allowed
+         sites). When ``parent_origin`` / ``origin`` is passed in the body it
+         must match ``WIDGET_ALLOWED_ORIGINS``;
       2. per-IP session quota (3/hour, 10/day) -> 429;
       3. optional Cloudflare Turnstile verification;
       4. a global active-call concurrency cap -> 503 when busy.
@@ -1134,14 +1157,29 @@ async def api_widget_token(req: WidgetTokenRequest, request: Request) -> JSONRes
     """
     s = get_settings()
     allowed = widget.widget_allowed_origins()
-    origin = widget.normalize_origin(request.headers.get("origin"))
     if not allowed:
         # Fail-closed: with no configured origins the public widget is off.
-        return JSONResponse(status_code=403, content={"ok": False, "error": "widget not configured"})
-    if not origin or not widget.origin_is_allowed(origin, allowed):
-        logger.warning("Widget token rejected: disallowed Origin '{}'", request.headers.get("origin"))
-        return JSONResponse(status_code=403, content={"ok": False, "error": "origin not allowed"})
+        return _widget_error(403, "widget not configured")
 
+    origin = widget.normalize_origin(request.headers.get("origin"))
+    self_origins = widget.request_self_origins(request.headers, url_scheme=request.url.scheme)
+    is_allowed_origin = bool(origin) and widget.origin_is_allowed(origin, allowed)
+    is_self_origin = bool(origin) and widget.origin_in_set(origin, self_origins)
+
+    parent_origin = widget.normalize_origin(req.parent_origin or req.origin)
+    if parent_origin and not widget.origin_is_allowed(parent_origin, allowed):
+        logger.warning(
+            "Widget token rejected: disallowed parent_origin '{}' (Origin='{}')",
+            parent_origin,
+            request.headers.get("origin"),
+        )
+        return _widget_error(403, "parent origin not allowed")
+
+    if not origin or (not is_allowed_origin and not is_self_origin):
+        logger.warning("Widget token rejected: disallowed Origin '{}'", request.headers.get("origin"))
+        return _widget_error(403, "origin not allowed")
+
+    bound_origin = parent_origin or origin
     client_ip = _client_ip(request)
 
     # Global concurrency cap for *live* public widget calls. Soft check here
@@ -1149,9 +1187,7 @@ async def api_widget_token(req: WidgetTokenRequest, request: Request) -> JSONRes
     # token can only be opened while a line is actually free.
     if not security.widget_can_accept_live_session():
         logger.warning("Widget token rejected: all lines busy ({} live)", security.widget_live_session_count())
-        return JSONResponse(
-            status_code=503, content={"ok": False, "error": "All AI lines busy, please try again in a minute"}
-        )
+        return _widget_error(503, "All AI lines busy, please try again in a minute")
 
     # Optional Cloudflare Turnstile (server-side verification).
     if s.widget_turnstile_enabled:
@@ -1159,23 +1195,25 @@ async def api_widget_token(req: WidgetTokenRequest, request: Request) -> JSONRes
             req.turnstile_token or "", client_ip=client_ip, secret=s.turnstile_secret_key
         )
         if not good:
-            return JSONResponse(status_code=400, content={"ok": False, "error": detail})
+            return _widget_error(400, detail)
 
     # Per-IP quota (hourly + daily), recorded only on the successful path.
     ok, reason = security.widget_record_session(client_ip)
     if not ok:
         logger.warning("Widget token rate-limited ip={} reason={}", client_ip, reason)
-        return JSONResponse(
-            status_code=429,
-            content={"ok": False, "error": "Too many AI calls from this network. Please try again later."},
-        )
+        return _widget_error(429, "Too many AI calls from this network. Please try again later.")
 
     max_seconds = min(int(s.widget_max_seconds or 90), 90)
-    token = widget.issue_widget_token(client_ip=client_ip, origin=origin)
+    token = widget.issue_widget_token(client_ip=client_ip, origin=bound_origin)
 
-    # The ws_url is built from the request host so the widget UI connects back
-    # to this same deployment (secure wss when the request arrived over TLS).
-    host = (request.headers.get("host") or "").strip().rstrip("/")
+    # The ws_url is built from the request host (preferring X-Forwarded-Host)
+    # so the widget UI connects back to this same deployment (wss over TLS).
+    fwd_host = (request.headers.get("x-forwarded-host") or "").strip()
+    host = (
+        fwd_host.split(",")[0].strip().rstrip("/")
+        if fwd_host
+        else (request.headers.get("host") or "").strip().rstrip("/")
+    )
     secure = _request_is_http_secure(request)
     ws_url = widget.build_widget_ws_url(host, secure=secure, token=token)
 
@@ -1228,9 +1266,19 @@ async def ws_widget_voice(websocket: WebSocket) -> None:
     ws_origin = widget.normalize_origin(websocket.headers.get("origin"))
 
     origin_ok, origin_reason = widget.widget_ws_origin_ok(websocket)
-    tok_ok, tok_reason = widget.validate_widget_token(
-        token, client_ip=client_ip, ws_origin=ws_origin
-    )
+    if origin_ok:
+        self_origins = widget.request_self_origins(
+            websocket.headers, url_scheme=websocket.url.scheme
+        )
+        is_self_origin = bool(ws_origin) and widget.origin_in_set(ws_origin, self_origins)
+        tok_ok, tok_reason = widget.validate_widget_token(
+            token,
+            client_ip=client_ip,
+            ws_origin=ws_origin,
+            is_self_origin=is_self_origin,
+        )
+    else:
+        tok_ok, tok_reason = False, ""
 
     await websocket.accept()
     if not origin_ok:

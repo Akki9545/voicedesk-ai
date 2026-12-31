@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
+from urllib.parse import urlencode, urlparse
 
 # ---------------------------------------------------------------------------
 # Configure the process environment BEFORE any app import.
@@ -575,6 +578,252 @@ class TestWidgetScriptOrigin(WidgetBase):
             from app.config import get_settings
 
             get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# 8. End-to-end /widget-frame -> /api/widget/token -> /ws/widget-voice flow
+# ---------------------------------------------------------------------------
+class TestWidgetFrameEndToEnd(WidgetBase):
+    """Simulate the live Railway iframe embedded on clinic.softwarepro.online."""
+
+    _RAILWAY_HOST = "voicedesk-ai-production-15fd93fd.up.railway.app"
+    _RAILWAY_ORIGIN = f"https://{_RAILWAY_HOST}"
+    _CLINIC_ORIGIN = "https://clinic.softwarepro.online"
+
+    def _with_env(self, overrides: dict[str, str]):
+        saved = {k: os.environ.get(k) for k in overrides}
+        for k, v in overrides.items():
+            os.environ[k] = v
+        from app.config import get_settings
+
+        get_settings.cache_clear()
+        return saved
+
+    def _restore_env(self, saved: dict[str, str | None]) -> None:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        from app.config import get_settings
+
+        get_settings.cache_clear()
+
+    def _prod_headers(self, *, origin: str | None = None, ip: str = "203.0.113.10") -> dict[str, str]:
+        headers = {
+            "Host": self._RAILWAY_HOST,
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-For": ip,
+        }
+        if origin is not None:
+            headers["Origin"] = origin
+        return headers
+
+    def _assert_inline_js_valid(self, html: str) -> None:
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not installed")
+        match = re.search(r"<script>([\s\S]*?)</script>", html)
+        self.assertIsNotNone(match, "expected inline <script> in /widget-frame")
+        with tempfile.NamedTemporaryFile(suffix=".js", mode="w", encoding="utf-8", delete=False) as tmp:
+            tmp.write(match.group(1))
+            tmp_path = tmp.name
+        try:
+            proc = subprocess.run(
+                [node, "--check", tmp_path],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"inline JS syntax error:\n{proc.stderr}")
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+    def test_e2e_dental_clinic_60s_turnstile_same_origin_iframe(self):
+        saved = self._with_env(
+            {
+                "WIDGET_ALLOWED_ORIGINS": self._CLINIC_ORIGIN,
+                "WIDGET_MAX_SECONDS": "60",
+                "TURNSTILE_SITE_KEY": "0x4AAAAAAA_site_key",
+                "TURNSTILE_SECRET_KEY": "0x4AAAAAAA_secret_key",
+            }
+        )
+        try:
+            # 1) Load /widget-frame as the iframe embedded on clinic.softwarepro.online.
+            frame_resp = self.client.get(
+                "/widget-frame",
+                params={
+                    "niche": "dental_clinic",
+                    "language": "hi-IN",
+                    "parent_origin": self._CLINIC_ORIGIN,
+                },
+                headers={
+                    "Host": self._RAILWAY_HOST,
+                    "X-Forwarded-Proto": "https",
+                },
+            )
+            self.assertEqual(frame_resp.status_code, 200, frame_resp.text)
+            self.assertNotIn("x-frame-options", {k.lower() for k in frame_resp.headers})
+            self.assertIn(
+                f"frame-ancestors 'self' {self._CLINIC_ORIGIN}",
+                frame_resp.headers.get("content-security-policy", ""),
+            )
+            self.assertIn("60-second", frame_resp.text)
+            self.assertIn("01:00", frame_resp.text)
+            self.assertNotIn("90-second", frame_resp.text)
+            self.assertNotIn("__WIDGET_MAX_SECONDS__", frame_resp.text)
+            self.assertNotIn("__WIDGET_MAX_TIMER__", frame_resp.text)
+            self._assert_inline_js_valid(frame_resp.text)
+
+            # 2) POST /api/widget/token with exact widget-frame payload shape and
+            #    a realistic Cloudflare Turnstile token (>512 chars — previously 422!).
+            long_turnstile = "0." + ("AbCdEf0123456789_-" * 70)  # 1,262 chars
+            payload = {
+                "turnstile_token": long_turnstile,
+                "language": "hi-IN",
+                "niche": "dental_clinic",
+                "parent_origin": self._CLINIC_ORIGIN,
+            }
+            with mock.patch("app.security.verify_turnstile", return_value=(True, "")) as vt:
+                tok_resp = self.client.post(
+                    "/api/widget/token",
+                    json=payload,
+                    headers={
+                        **self._prod_headers(origin=self._RAILWAY_ORIGIN),
+                        "Content-Type": "application/json",
+                    },
+                )
+            vt.assert_called_once()
+            self.assertEqual(tok_resp.status_code, 200, tok_resp.text)
+            body = tok_resp.json()
+            self.assertTrue(body.get("token"))
+            self.assertEqual(body.get("max_seconds"), 60)
+            self.assertEqual(body.get("wrap_up_seconds"), 48)
+            ws_url = body.get("ws_url", "")
+            self.assertTrue(
+                ws_url.startswith(f"wss://{self._RAILWAY_HOST}/ws/widget-voice?token="),
+                f"unexpected ws_url: {ws_url}",
+            )
+
+            # 3) Connect to /ws/widget-voice with the Railway https:// Origin header
+            #    (RFC 6455 browser behavior) and query params built by widget-frame.
+            parsed = urlparse(ws_url)
+            extra = urlencode(
+                {
+                    "language": "hi-IN",
+                    "niche": "dental_clinic",
+                    "parent_origin": self._CLINIC_ORIGIN,
+                }
+            )
+            ws_path = f"{parsed.path}?{parsed.query}&{extra}"
+            with self.client.websocket_connect(
+                ws_path,
+                headers=self._prod_headers(origin=self._RAILWAY_ORIGIN),
+            ) as ws:
+                msg = ws.receive_json()
+                self.assertEqual(msg.get("type"), "error")
+                self.assertNotEqual(msg.get("code"), 1008, f"unexpected policy rejection: {msg}")
+                self.assertIn("AI is not configured", msg.get("message", ""))
+        finally:
+            self._restore_env(saved)
+
+    def test_same_origin_railway_without_parent_origin_allowed(self):
+        saved = self._with_env(
+            {
+                "WIDGET_ALLOWED_ORIGINS": self._CLINIC_ORIGIN,
+                "WIDGET_MAX_SECONDS": "60",
+            }
+        )
+        try:
+            r = self.client.post(
+                "/api/widget/token",
+                json={"turnstile_token": None, "language": "en-IN", "niche": "dental_clinic"},
+                headers=self._prod_headers(origin=self._RAILWAY_ORIGIN, ip="203.0.113.11"),
+            )
+            self.assertEqual(r.status_code, 200, r.text)
+            body = r.json()
+            self.assertEqual(body["max_seconds"], 60)
+            self.assertTrue(body["ws_url"].startswith(f"wss://{self._RAILWAY_HOST}/ws/widget-voice?token="))
+        finally:
+            self._restore_env(saved)
+
+    def test_unauthorized_origin_and_parent_origin_rejected_403(self):
+        saved = self._with_env(
+            {
+                "WIDGET_ALLOWED_ORIGINS": self._CLINIC_ORIGIN,
+                "WIDGET_MAX_SECONDS": "60",
+            }
+        )
+        try:
+            # Spoofed parent_origin from an unauthorized Origin -> 403.
+            r1 = self.client.post(
+                "/api/widget/token",
+                json={"language": "hi-IN", "niche": "dental_clinic", "parent_origin": self._CLINIC_ORIGIN},
+                headers=self._prod_headers(origin="https://evil.example", ip="203.0.113.12"),
+            )
+            self.assertEqual(r1.status_code, 403, r1.text)
+            self.assertIn("origin not allowed", r1.json().get("detail", ""))
+
+            # Same-origin Railway iframe claiming an unauthorized parent_origin -> 403.
+            r2 = self.client.post(
+                "/api/widget/token",
+                json={"language": "hi-IN", "niche": "dental_clinic", "parent_origin": "https://evil.example"},
+                headers=self._prod_headers(origin=self._RAILWAY_ORIGIN, ip="203.0.113.13"),
+            )
+            self.assertEqual(r2.status_code, 403, r2.text)
+            self.assertIn("parent origin not allowed", r2.json().get("detail", ""))
+
+            # Valid token is NOT consumed by a rejected WS origin handshake.
+            r3 = self.client.post(
+                "/api/widget/token",
+                json={"language": "hi-IN", "niche": "dental_clinic", "parent_origin": self._CLINIC_ORIGIN},
+                headers=self._prod_headers(origin=self._RAILWAY_ORIGIN, ip="203.0.113.14"),
+            )
+            self.assertEqual(r3.status_code, 200, r3.text)
+            parsed = urlparse(r3.json()["ws_url"])
+            ws_path = f"{parsed.path}?{parsed.query}"
+
+            with self.client.websocket_connect(
+                ws_path,
+                headers=self._prod_headers(origin="https://evil.example", ip="203.0.113.14"),
+            ) as ws:
+                bad = ws.receive_json()
+                self.assertEqual(bad.get("code"), 1008)
+                self.assertIn("disallowed origin", bad.get("message", ""))
+
+            with self.client.websocket_connect(
+                f"{ws_path}&parent_origin=https%3A%2F%2Fevil.example",
+                headers=self._prod_headers(origin=self._RAILWAY_ORIGIN, ip="203.0.113.14"),
+            ) as ws:
+                bad_parent = ws.receive_json()
+                self.assertEqual(bad_parent.get("code"), 1008)
+                self.assertIn("parent origin not allowed", bad_parent.get("message", ""))
+
+            # Original valid handshake still succeeds because token was not burned.
+            with self.client.websocket_connect(
+                ws_path,
+                headers=self._prod_headers(origin=self._RAILWAY_ORIGIN, ip="203.0.113.14"),
+            ) as ws:
+                ok = ws.receive_json()
+                self.assertNotEqual(ok.get("code"), 1008, ok)
+                self.assertIn("AI is not configured", ok.get("message", ""))
+        finally:
+            self._restore_env(saved)
+
+    def test_oversized_turnstile_token_returns_422_detail(self):
+        saved = self._with_env({"WIDGET_ALLOWED_ORIGINS": self._CLINIC_ORIGIN})
+        try:
+            r = self.client.post(
+                "/api/widget/token",
+                json={"turnstile_token": "x" * 5000, "language": "hi-IN"},
+                headers=self._prod_headers(origin=self._RAILWAY_ORIGIN, ip="203.0.113.15"),
+            )
+            self.assertEqual(r.status_code, 422, r.text)
+            self.assertIsInstance(r.json().get("detail"), list)
+        finally:
+            self._restore_env(saved)
 
 
 if __name__ == "__main__":
